@@ -179,8 +179,8 @@ func Default() app.HandlerFunc {
 // NewMiddleware returns the location middleware with user-defined custom configuration.
 func NewMiddleware(config Config) app.HandlerFunc {
 	cors := newCors(config)
-	return func(_ context.Context, c *app.RequestContext) {
-		cors.applyCors(c)
+	return func(ctx context.Context, c *app.RequestContext) {
+		cors.applyCors(ctx, c)
 	}
 }
 

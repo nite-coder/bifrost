@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## unrelease
 
+## Fixed
+
+- Fix CORS middleware to apply response headers after upstream proxying and preserve existing `Vary` header values ([#147](https://github.com/nite-coder/bifrost/pull/147) by [0x5487](https://github.com/0x5487))
+
 ## Changed
 
 - Bump all packages and drop Go v1.25 support ([#146](https://github.com/nite-coder/bifrost/pull/146) by [0x5487](https://github.com/0x5487))

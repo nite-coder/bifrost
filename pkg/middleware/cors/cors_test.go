@@ -29,7 +29,10 @@ package cors
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +42,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/ut"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/cloudwego/hertz/pkg/route"
+
+	bifrostconfig "github.com/nite-coder/bifrost/pkg/config"
+	httpproxy "github.com/nite-coder/bifrost/pkg/proxy/http"
+	"github.com/nite-coder/bifrost/pkg/target"
 )
 
 func newTestRouter(c Config) *route.Engine {
@@ -464,4 +471,195 @@ func TestPassesAllowOrigins2(t *testing.T) {
 	assert.DeepEqual(t, "", w.Header().Get("Access-Control-Allow-Origin"))
 	assert.DeepEqual(t, "", w.Header().Get("Access-Control-Allow-Credentials"))
 	assert.DeepEqual(t, "", w.Header().Get("Access-Control-Expose-Headers"))
+}
+
+func TestCORSWithHTTPProxy(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if vary := r.URL.Query().Get("upstream_vary"); vary != "" {
+			w.Header().Set("Vary", vary)
+		}
+		if acao := r.URL.Query().Get("upstream_acao"); acao != "" {
+			w.Header().Set("Access-Control-Allow-Origin", acao)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	proxy, err := httpproxy.New(httpproxy.Options{
+		Target:   upstream.URL,
+		Protocol: bifrostconfig.ProtocolHTTP,
+		Endpoint: &target.Endpoint{
+			Address: strings.TrimPrefix(upstream.URL, "http://"),
+			Weight:  1,
+			State:   target.NewState(0, 0),
+		},
+	}, nil)
+	assert.Nil(t, err)
+
+	tests := []struct {
+		name             string
+		corsConfig       Config
+		method           string
+		path             string
+		origin           string
+		abort401         bool
+		wantCode         int
+		wantAllowOrigin  string
+		wantAllowCreds   string
+		wantExposeHeader string
+		wantVary         []string
+		wantBody         string
+		wantUpstreamHits int32
+	}{
+		{
+			name: "preflight OPTIONS returns CORS headers without hitting upstream",
+			corsConfig: Config{
+				AllowOrigins:     []string{"https://www.example.com"},
+				AllowMethods:     []string{"GET", "POST", "OPTIONS"},
+				AllowHeaders:     []string{"Authorization", "Content-Type"},
+				AllowCredentials: true,
+			},
+			method:           "OPTIONS",
+			path:             "/api/data",
+			origin:           "https://www.example.com",
+			wantCode:         consts.StatusNoContent,
+			wantAllowOrigin:  "https://www.example.com",
+			wantAllowCreds:   "true",
+			wantUpstreamHits: 0,
+		},
+		{
+			name: "normal GET proxied to upstream preserves CORS headers",
+			corsConfig: Config{
+				AllowOrigins:     []string{"https://www.example.com"},
+				AllowMethods:     []string{"GET", "POST"},
+				ExposeHeaders:    []string{"X-Custom"},
+				AllowCredentials: true,
+			},
+			method:           "GET",
+			path:             "/api/data",
+			origin:           "https://www.example.com",
+			wantCode:         consts.StatusOK,
+			wantAllowOrigin:  "https://www.example.com",
+			wantAllowCreds:   "true",
+			wantExposeHeader: "X-Custom",
+			wantBody:         `{"ok":true}`,
+			wantUpstreamHits: 1,
+		},
+		{
+			name: "normal GET with AllowAllOrigins proxied to upstream preserves wildcard header",
+			corsConfig: Config{
+				AllowAllOrigins: true,
+				AllowMethods:    []string{"GET"},
+			},
+			method:           "GET",
+			path:             "/api/data",
+			origin:           "https://www.example.com",
+			wantCode:         consts.StatusOK,
+			wantAllowOrigin:  "*",
+			wantBody:         `{"ok":true}`,
+			wantUpstreamHits: 1,
+		},
+		{
+			name: "early 401 abort from auth middleware preserves CORS headers",
+			corsConfig: Config{
+				AllowOrigins:     []string{"https://www.example.com"},
+				AllowMethods:     []string{"GET"},
+				AllowCredentials: true,
+			},
+			method:           "GET",
+			path:             "/api/data",
+			origin:           "https://www.example.com",
+			abort401:         true,
+			wantCode:         consts.StatusUnauthorized,
+			wantAllowOrigin:  "https://www.example.com",
+			wantAllowCreds:   "true",
+			wantUpstreamHits: 0,
+		},
+		{
+			name: "disallowed origin is rejected with 403",
+			corsConfig: Config{
+				AllowOrigins: []string{"https://www.example.com"},
+				AllowMethods: []string{"GET"},
+			},
+			method:           "GET",
+			path:             "/api/data",
+			origin:           "https://evil.example.com",
+			wantCode:         consts.StatusForbidden,
+			wantUpstreamHits: 0,
+		},
+		{
+			name: "upstream Vary Accept-Encoding is preserved alongside Origin",
+			corsConfig: Config{
+				AllowOrigins: []string{"https://www.example.com"},
+				AllowMethods: []string{"GET"},
+			},
+			method:           "GET",
+			path:             "/api/data?upstream_vary=Accept-Encoding",
+			origin:           "https://www.example.com",
+			wantCode:         consts.StatusOK,
+			wantAllowOrigin:  "https://www.example.com",
+			wantVary:         []string{"Accept-Encoding", "Origin"},
+			wantBody:         `{"ok":true}`,
+			wantUpstreamHits: 1,
+		},
+		{
+			name: "upstream Access-Control-Allow-Origin is overridden by gateway",
+			corsConfig: Config{
+				AllowOrigins: []string{"https://www.example.com"},
+				AllowMethods: []string{"GET"},
+			},
+			method:           "GET",
+			path:             "/api/data?upstream_acao=https://backend.example.com",
+			origin:           "https://www.example.com",
+			wantCode:         consts.StatusOK,
+			wantAllowOrigin:  "https://www.example.com",
+			wantVary:         []string{"Origin"},
+			wantBody:         `{"ok":true}`,
+			wantUpstreamHits: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			upstreamHits.Store(0)
+
+			router := route.NewEngine(config.NewOptions([]config.Option{}))
+			router.Use(NewMiddleware(tt.corsConfig))
+			if tt.abort401 {
+				router.Use(func(_ context.Context, c *app.RequestContext) {
+					c.AbortWithStatus(consts.StatusUnauthorized)
+				})
+			}
+			router.Any("/api/*path", proxy.ServeHTTP)
+
+			w := ut.PerformRequest(
+				router,
+				tt.method,
+				"http://api.example.com"+tt.path,
+				nil,
+				ut.Header{Key: "Origin", Value: tt.origin},
+			)
+
+			assert.DeepEqual(t, tt.wantCode, w.Code)
+			assert.DeepEqual(t, tt.wantAllowOrigin, w.Header().Get("Access-Control-Allow-Origin"))
+			assert.DeepEqual(t, tt.wantAllowCreds, w.Header().Get("Access-Control-Allow-Credentials"))
+			assert.DeepEqual(t, tt.wantExposeHeader, w.Header().Get("Access-Control-Expose-Headers"))
+			if len(tt.wantVary) > 0 {
+				rawVary := w.Header().PeekAll("Vary")
+				gotVary := make([]string, 0, len(rawVary))
+				for _, v := range rawVary {
+					gotVary = append(gotVary, string(v))
+				}
+				assert.DeepEqual(t, tt.wantVary, gotVary)
+			}
+			if tt.wantBody != "" {
+				assert.DeepEqual(t, tt.wantBody, w.Body.String())
+			}
+			assert.DeepEqual(t, tt.wantUpstreamHits, upstreamHits.Load())
+		})
+	}
 }
