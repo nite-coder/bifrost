@@ -29,6 +29,7 @@ package cors
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"strings"
 
@@ -104,7 +105,7 @@ func newCors(config Config) *cors {
 	}
 }
 
-func (cors *cors) applyCors(c *app.RequestContext) {
+func (cors *cors) applyCors(ctx context.Context, c *app.RequestContext) {
 	origin := c.Request.Header.Get("Origin")
 	if len(origin) == 0 {
 		// request is not a CORS request
@@ -131,13 +132,18 @@ func (cors *cors) applyCors(c *app.RequestContext) {
 
 	if bytes.Equal(c.Request.Method(), DefaultHeaderBytes[0]) {
 		cors.handlePreflight(c)
-		defer c.AbortWithStatus(
-			consts.StatusNoContent,
-		) // Using 204 is better than 200 when the request status is OPTIONS
-	} else {
-		cors.handleNormal(c)
+		if !cors.allowAllOrigins {
+			c.Header("Access-Control-Allow-Origin", origin)
+		}
+		c.AbortWithStatus(consts.StatusNoContent) // Using 204 is better than 200 when the request status is OPTIONS
+		return
 	}
 
+	// Run downstream handlers (e.g. HTTP proxy) before applying normal CORS headers,
+	// because proxy.ServeHTTP passes &c.Response to Hertz's client.Do which resets it.
+	c.Next(ctx)
+
+	cors.handleNormal(c)
 	if !cors.allowAllOrigins {
 		c.Header("Access-Control-Allow-Origin", origin)
 	}
@@ -185,8 +191,26 @@ func (cors *cors) handlePreflight(c *app.RequestContext) {
 
 func (cors *cors) handleNormal(c *app.RequestContext) {
 	for key, value := range cors.normalHeaders {
-		if len(value) > 0 {
-			c.Response.Header.Set(key, value)
+		if len(value) == 0 {
+			continue
+		}
+		if key == "Vary" {
+			addVaryHeader(c, value)
+			continue
+		}
+		c.Response.Header.Set(key, value)
+	}
+}
+
+// addVaryHeader appends a Vary token unless it is already present on the response,
+// preserving upstream Vary headers such as Accept-Encoding.
+func addVaryHeader(c *app.RequestContext, value string) {
+	for _, existing := range c.Response.Header.PeekAll("Vary") {
+		for token := range strings.SplitSeq(string(existing), ",") {
+			if strings.EqualFold(strings.TrimSpace(token), value) {
+				return
+			}
 		}
 	}
+	c.Response.Header.Add("Vary", value)
 }
