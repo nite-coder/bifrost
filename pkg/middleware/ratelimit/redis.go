@@ -34,7 +34,8 @@ const (
 	luaScript = `
     local key = KEYS[1]
 	local tokens, limit, window = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-	local now = redis.call("TIME")[1] * 1000
+	local t = redis.call("TIME")
+	local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 
     local current = redis.call("INCRBY", key, tokens)
     local pttl = redis.call("PTTL", key)

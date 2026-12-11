@@ -6,14 +6,13 @@ import (
 	"time"
 
 	"github.com/nite-coder/blackbear/pkg/cache/v2"
-
-	"github.com/nite-coder/bifrost/pkg/timecache"
 )
 
 // LocalLimiter implements rate limiting using local memory.
 type LocalLimiter struct {
 	options *Options
 	cache   *cache.Cache[string, *item]
+	now     func() time.Time
 	mu      sync.Mutex
 }
 
@@ -28,6 +27,7 @@ func NewLocalLimiter(options Options) *LocalLimiter {
 	return &LocalLimiter{
 		options: &options,
 		cache:   cache.NewCache[string, *item](defaultCacheCleanupInterval),
+		now:     time.Now,
 	}
 }
 
@@ -36,20 +36,22 @@ func (l *LocalLimiter) Allow(_ context.Context, key string) *AllowResult {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	now := l.now()
+
 	result := GetAllowResult()
 	result.Limit = l.options.Limit
 
 	itemVal, found := l.cache.Get(key)
 
-	if !found {
-		now := timecache.Now()
-
+	if !found || !now.Before(itemVal.expiration) {
 		val := &item{
 			expiration: now.Add(l.options.WindowSize),
 			counter:    1,
 		}
 
-		l.cache.PutWithTTL(key, val, l.options.WindowSize)
+		// Keep the cache entry slightly longer than WindowSize so memory eviction
+		// never expires a window before itemVal.expiration does.
+		l.cache.PutWithTTL(key, val, l.options.WindowSize+time.Second)
 		result.Allow = true
 		result.Remaining = l.options.Limit - val.counter
 		result.ResetTime = val.expiration
