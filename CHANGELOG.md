@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Fixed
 
 - Fix CORS middleware to apply response headers after upstream proxying and preserve existing `Vary` header values ([#147](https://github.com/nite-coder/bifrost/pull/147) by [0x5487](https://github.com/0x5487))
+- Fix rate limit middleware to round `header_reset` up to the next whole second, align local limiter expiration using a single real clock, and preserve millisecond precision in Redis `TIME` calculations ([#148](https://github.com/nite-coder/bifrost/pull/148) by [0x5487](https://github.com/0x5487))
 
 ## Changed
 

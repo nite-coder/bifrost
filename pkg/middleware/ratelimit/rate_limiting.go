@@ -112,27 +112,11 @@ func (m *RateLimitingMiddleware) ServeHTTP(ctx context.Context, c *app.RequestCo
 		defer PutAllowResult(result)
 		if result.Allow {
 			c.Next(ctx)
-			if len(m.options.HeaderLimit) > 0 {
-				c.Response.Header.Set(m.options.HeaderLimit, strconv.FormatUint(result.Limit, 10))
-			}
-			if len(m.options.HeaderRemaining) > 0 {
-				c.Response.Header.Set(m.options.HeaderRemaining, strconv.FormatUint(result.Remaining, 10))
-			}
-			if len(m.options.HeaderReset) > 0 {
-				c.Response.Header.Set(m.options.HeaderReset, strconv.FormatInt(result.ResetTime.Unix(), 10))
-			}
+			m.setRateLimitHeaders(c, result)
 			return
 		}
 
-		if len(m.options.HeaderLimit) > 0 {
-			c.Response.Header.Set(m.options.HeaderLimit, strconv.FormatUint(result.Limit, 10))
-		}
-		if len(m.options.HeaderRemaining) > 0 {
-			c.Response.Header.Set(m.options.HeaderRemaining, strconv.FormatUint(result.Remaining, 10))
-		}
-		if len(m.options.HeaderReset) > 0 {
-			c.Response.Header.Set(m.options.HeaderReset, strconv.FormatInt(result.ResetTime.Unix(), 10))
-		}
+		m.setRateLimitHeaders(c, result)
 		c.SetStatusCode(m.options.RejectedHTTPStatusCode)
 		if len(m.options.RejectedHTTPContentType) > 0 {
 			c.Response.Header.Set("Content-Type", m.options.RejectedHTTPContentType)
@@ -144,6 +128,27 @@ func (m *RateLimitingMiddleware) ServeHTTP(ctx context.Context, c *app.RequestCo
 		return
 	}
 	c.Next(ctx)
+}
+
+func (m *RateLimitingMiddleware) setRateLimitHeaders(c *app.RequestContext, result *AllowResult) {
+	if len(m.options.HeaderLimit) > 0 {
+		c.Response.Header.Set(m.options.HeaderLimit, strconv.FormatUint(result.Limit, 10))
+	}
+	if len(m.options.HeaderRemaining) > 0 {
+		c.Response.Header.Set(m.options.HeaderRemaining, strconv.FormatUint(result.Remaining, 10))
+	}
+	if len(m.options.HeaderReset) > 0 {
+		c.Response.Header.Set(m.options.HeaderReset, strconv.FormatInt(resetUnixSeconds(result.ResetTime), 10))
+	}
+}
+
+// resetUnixSeconds rounds t up to the next whole second when it has sub-second precision
+// so clients retrying at the reported reset second do not hit the expiring window.
+func resetUnixSeconds(t time.Time) int64 {
+	if t.Nanosecond() > 0 {
+		return t.Unix() + 1
+	}
+	return t.Unix()
 }
 
 func buildReplacer(directives []string, c *app.RequestContext) []string {
