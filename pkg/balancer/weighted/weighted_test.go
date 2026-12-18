@@ -2,6 +2,7 @@ package weighted_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -123,17 +124,27 @@ func TestWeighted(t *testing.T) {
 			toggleWG.Wait()
 		}()
 
+		errCh := make(chan error, 4)
 		var selectWG sync.WaitGroup
 		for range 4 {
 			selectWG.Go(func() {
 				for range 200000 {
 					ep, selectErr := b.Select(context.Background(), nil)
-					if !assert.NoError(t, selectErr) || !assert.NotNil(t, ep) {
+					if selectErr != nil {
+						errCh <- selectErr
+						return
+					}
+					if ep == nil {
+						errCh <- errors.New("selected endpoint is nil")
 						return
 					}
 				}
 			})
 		}
 		selectWG.Wait()
+		close(errCh)
+		for selectErr := range errCh {
+			require.NoError(t, selectErr)
+		}
 	})
 }
