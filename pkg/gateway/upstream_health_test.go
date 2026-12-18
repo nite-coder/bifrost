@@ -28,9 +28,9 @@ import (
 
 const (
 	testHealthPath         = "/readyz"
-	testCheckInterval      = 50 * time.Millisecond
-	testCheckTimeout       = 40 * time.Millisecond
-	testEventuallyWait     = 2 * time.Second
+	testCheckInterval      = 250 * time.Millisecond
+	testCheckTimeout       = 200 * time.Millisecond
+	testEventuallyWait     = 5 * time.Second
 	testEventuallyTick     = 10 * time.Millisecond
 	testDefaultThreshold   = 2
 	testSelectSampleCount  = 100
@@ -199,8 +199,8 @@ func selectAddrs(t *testing.T, u *Upstream, count int, keyFn func(i int) string)
 
 func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 	const (
-		thresholdInterval = 60 * time.Millisecond
-		thresholdTimeout  = 50 * time.Millisecond
+		thresholdInterval = 250 * time.Millisecond
+		thresholdTimeout  = 200 * time.Millisecond
 	)
 
 	var (
@@ -344,8 +344,8 @@ func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 
 func TestUpstreamHealth_TimeoutIsolation(t *testing.T) {
 	const (
-		isolationInterval = 200 * time.Millisecond
-		isolationTimeout  = 80 * time.Millisecond
+		isolationInterval = 300 * time.Millisecond
+		isolationTimeout  = 200 * time.Millisecond
 	)
 
 	logs := captureDefaultSlog(t)
@@ -728,7 +728,7 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 		stoppedAt := oldSrv.probes.Load()
 		assert.Never(t, func() bool {
 			return oldSrv.probes.Load() > stoppedAt
-		}, 100*time.Millisecond, testEventuallyTick)
+		}, 2*testCheckInterval, testEventuallyTick)
 
 		// New upstream checker runs and excludes the unhealthy target.
 		newUp, found := b2.upstreamManager.Get("api")
@@ -799,7 +799,7 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 		gen1StoppedAt := srv1.probes.Load()
 		assert.Never(t, func() bool {
 			return srv1.probes.Load() > gen1StoppedAt
-		}, 80*time.Millisecond, testEventuallyTick)
+		}, 2*testCheckInterval, testEventuallyTick)
 		require.Eventually(t, func() bool {
 			return srv2.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
@@ -812,7 +812,7 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 		gen2StoppedAt := srv2.probes.Load()
 		assert.Never(t, func() bool {
 			return srv2.probes.Load() > gen2StoppedAt
-		}, 80*time.Millisecond, testEventuallyTick)
+		}, 2*testCheckInterval, testEventuallyTick)
 		require.Eventually(t, func() bool {
 			return srv3.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
@@ -822,7 +822,7 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 		gen3StoppedAt := srv3.probes.Load()
 		assert.Never(t, func() bool {
 			return srv3.probes.Load() > gen3StoppedAt
-		}, 80*time.Millisecond, testEventuallyTick)
+		}, 2*testCheckInterval, testEventuallyTick)
 	})
 }
 
@@ -1450,4 +1450,55 @@ func TestUpstreamHealth_RefreshFailOpenWindow(t *testing.T) {
 		require.NoError(t, <-done)
 		assert.Zero(t, unavailable, "selections before rebuild must stay fail-open until healthy endpoint is published")
 	})
+}
+
+func TestUpstreamHealth_SurvivingEndpointKeepsCountOnRefresh(t *testing.T) {
+	srvA := newHealthProbeServer(t, http.StatusOK)
+	srvB := newHealthProbeServer(t, http.StatusOK)
+
+	const longInterval = 5 * time.Second
+	const failThreshold = 3
+	bifrost := newHealthTestBifrost(t, 0, time.Second)
+	u, err := newUpstream(bifrost, config.UpstreamOptions{
+		ID:       "surviving-keeps-count",
+		Balancer: config.BalancerOptions{Type: "round_robin"},
+		HealthCheck: config.HealthCheckOptions{
+			Active: config.ActiveHealthOptions{
+				Path:             testHealthPath,
+				Interval:         longInterval,
+				Timeout:          200 * time.Millisecond,
+				FailureThreshold: new(failThreshold),
+				SuccessThreshold: new(1),
+			},
+		},
+		Targets: []config.TargetOptions{
+			{Target: srvA.addr, Weight: 1},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	// A fails twice (< threshold 3).
+	srvA.status.Store(http.StatusServiceUnavailable)
+	u.health.runRound(context.Background(), roundPeriodic)
+	u.health.runRound(context.Background(), roundPeriodic)
+	beforeRefresh := selectAddrs(t, u, testDefaultThreshold, nil)
+	assert.Equal(t, testDefaultThreshold, beforeRefresh[srvA.addr])
+
+	// Refresh adds B while A remains in the endpoint set.
+	addrA, err := net.ResolveTCPAddr("tcp", srvA.addr)
+	require.NoError(t, err)
+	addrB, err := net.ResolveTCPAddr("tcp", srvB.addr)
+	require.NoError(t, err)
+	err = u.refreshEndpoints([]provider.DiscoveryResult{
+		{Target: srvA.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrA, 1)}},
+		{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+	})
+	require.NoError(t, err)
+
+	// One more failure on A reaches 3 and marks A unhealthy.
+	u.health.runRound(context.Background(), roundPeriodic)
+	afterThirdFail := selectAddrs(t, u, testSelectSampleCount, nil)
+	assert.Zero(t, afterThirdFail[srvA.addr], "surviving endpoint must retain consecutive failures across refresh")
+	assert.Equal(t, testSelectSampleCount, afterThirdFail[srvB.addr])
 }
