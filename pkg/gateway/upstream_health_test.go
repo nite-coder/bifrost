@@ -21,14 +21,14 @@ import (
 	"github.com/nite-coder/bifrost/pkg/balancer"
 	"github.com/nite-coder/bifrost/pkg/config"
 	"github.com/nite-coder/bifrost/pkg/log"
+	"github.com/nite-coder/bifrost/pkg/provider"
 	"github.com/nite-coder/bifrost/pkg/resolver"
-	"github.com/nite-coder/bifrost/pkg/target"
 )
 
 const (
 	testHealthPath         = "/readyz"
-	testCheckInterval      = 20 * time.Millisecond
-	testCheckTimeout       = 10 * time.Millisecond
+	testCheckInterval      = 50 * time.Millisecond
+	testCheckTimeout       = 40 * time.Millisecond
 	testEventuallyWait     = 2 * time.Second
 	testEventuallyTick     = 10 * time.Millisecond
 	testDefaultThreshold   = 2
@@ -93,8 +93,9 @@ type capturedRecord struct {
 }
 
 type slogCaptureHandler struct {
-	mu      sync.Mutex
-	records []capturedRecord
+	mu       sync.Mutex
+	records  []capturedRecord
+	onHandle func(slog.Record)
 }
 
 func (h *slogCaptureHandler) Enabled(_ context.Context, _ slog.Level) bool {
@@ -102,6 +103,13 @@ func (h *slogCaptureHandler) Enabled(_ context.Context, _ slog.Level) bool {
 }
 
 func (h *slogCaptureHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	cb := h.onHandle
+	h.mu.Unlock()
+	if cb != nil {
+		cb(r)
+	}
+
 	attrs := make(map[string]any)
 	r.Attrs(func(a slog.Attr) bool {
 		attrs[a.Key] = a.Value.Any()
@@ -203,8 +211,10 @@ func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 		allowFailProbe2   = make(chan struct{})
 		recover1Committed = make(chan struct{}, 1)
 		allowRecProbe2    = make(chan struct{})
+		recover2Committed = make(chan struct{}, 1)
+		allowRecProbe3    = make(chan struct{})
 	)
-	var closeFailOnce, closeRecOnce sync.Once
+	var closeFailOnce, closeRec2Once, closeRec3Once sync.Once
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != testHealthPath {
 			w.WriteHeader(http.StatusOK)
@@ -212,7 +222,8 @@ func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 		}
 		if recoverMode.Load() {
 			n := recoverCalls.Add(1)
-			if n == testDefaultThreshold {
+			switch n {
+			case testDefaultThreshold:
 				select {
 				case recover1Committed <- struct{}{}:
 				default:
@@ -221,6 +232,16 @@ func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 				case <-allowRecProbe2:
 				case <-r.Context().Done():
 				}
+			case testDefaultThreshold + 1:
+				select {
+				case recover2Committed <- struct{}{}:
+				default:
+				}
+				select {
+				case <-allowRecProbe3:
+				case <-r.Context().Done():
+				}
+			default:
 			}
 			w.WriteHeader(http.StatusOK)
 			return
@@ -245,7 +266,8 @@ func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 	t.Cleanup(srvA.Close)
 	t.Cleanup(func() {
 		closeFailOnce.Do(func() { close(allowFailProbe2) })
-		closeRecOnce.Do(func() { close(allowRecProbe2) })
+		closeRec2Once.Do(func() { close(allowRecProbe2) })
+		closeRec3Once.Do(func() { close(allowRecProbe3) })
 	})
 	addrA := srvA.Listener.Addr().String()
 
@@ -304,26 +326,51 @@ func TestUpstreamHealth_FailureAndRecoveryThreshold(t *testing.T) {
 	}
 
 	afterFirstRecover := selectAddrs(t, u, testDefaultThreshold*2, nil)
-	closeRecOnce.Do(func() { close(allowRecProbe2) })
+	closeRec2Once.Do(func() { close(allowRecProbe2) })
 	assert.Zero(t, afterFirstRecover[addrA], "first success below threshold must keep endpoint excluded")
 
-	// After the second consecutive 200, A becomes selectable again.
-	require.Eventually(t, func() bool {
-		counts := selectAddrs(t, u, testDefaultThreshold*2, nil)
-		return counts[addrA] > 0 && counts[srvB.addr] > 0
-	}, testEventuallyWait, testEventuallyTick)
+	// When recovery probe 3 reaches the handler, recovery probe 2 (== threshold 2) is committed.
+	select {
+	case <-recover2Committed:
+	case <-time.After(testEventuallyWait):
+		t.Fatal("timed out waiting for second recovery to commit")
+	}
+
+	afterSecondRecover := selectAddrs(t, u, testDefaultThreshold*2, nil)
+	closeRec3Once.Do(func() { close(allowRecProbe3) })
+	assert.Positive(t, afterSecondRecover[addrA], "exactly success_threshold successes must restore endpoint")
 }
 
 func TestUpstreamHealth_TimeoutIsolation(t *testing.T) {
+	const (
+		isolationInterval = 200 * time.Millisecond
+		isolationTimeout  = 80 * time.Millisecond
+	)
+
 	logs := captureDefaultSlog(t)
 
 	releaseA := make(chan struct{})
-	var releaseOnce sync.Once
-	t.Cleanup(func() {
-		releaseOnce.Do(func() { close(releaseA) })
-	})
+	aEntered := make(chan struct{})
+	bEntered := make(chan struct{})
+	var (
+		releaseOnce sync.Once
+		aOnce       sync.Once
+		bOnce       sync.Once
+		aCalls      atomic.Int32
+		bCalls      atomic.Int32
+		aSawB       atomic.Bool
+		bSawA       atomic.Bool
+	)
 
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if aCalls.Add(1) == 1 {
+			aOnce.Do(func() { close(aEntered) })
+			select {
+			case <-bEntered:
+				aSawB.Store(true)
+			case <-r.Context().Done():
+			}
+		}
 		select {
 		case <-r.Context().Done():
 		case <-releaseA:
@@ -336,7 +383,23 @@ func TestUpstreamHealth_TimeoutIsolation(t *testing.T) {
 	})
 	addrA := srvA.Listener.Addr().String()
 
-	srvB := newHealthProbeServer(t, http.StatusOK)
+	var bProbes atomic.Int64
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testHealthPath {
+			bProbes.Add(1)
+			if bCalls.Add(1) == 1 {
+				bOnce.Do(func() { close(bEntered) })
+				select {
+				case <-aEntered:
+					bSawA.Store(true)
+				case <-r.Context().Done():
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srvB.Close)
+	addrB := srvB.Listener.Addr().String()
 
 	bifrost := newHealthTestBifrost(t, 0, time.Second)
 	u, err := newUpstream(bifrost, config.UpstreamOptions{
@@ -345,27 +408,29 @@ func TestUpstreamHealth_TimeoutIsolation(t *testing.T) {
 		HealthCheck: config.HealthCheckOptions{
 			Active: config.ActiveHealthOptions{
 				Path:             testHealthPath,
-				Interval:         testCheckInterval,
-				Timeout:          testCheckTimeout,
+				Interval:         isolationInterval,
+				Timeout:          isolationTimeout,
 				FailureThreshold: new(testDefaultThreshold),
 				SuccessThreshold: new(1),
 			},
 		},
 		Targets: []config.TargetOptions{
 			{Target: addrA, Weight: 1},
-			{Target: srvB.addr, Weight: 1},
+			{Target: addrB, Weight: 1},
 		},
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = u.Close() })
 
-	// First synchronous round already probed B without being blocked by A.
-	assert.GreaterOrEqual(t, srvB.probes.Load(), int64(1))
+	// First synchronous round ran A and B concurrently before A timed out.
+	assert.True(t, aSawB.Load(), "B must be probed concurrently before A times out")
+	assert.True(t, bSawA.Load(), "A must enter probe concurrently before B times out")
+	assert.GreaterOrEqual(t, bProbes.Load(), int64(1))
 
 	// A was timed out in the initial round and remains excluded across subsequent rounds.
 	require.Eventually(t, func() bool {
 		counts := selectAddrs(t, u, testSelectSampleCount, nil)
-		return counts[addrA] == 0 && counts[srvB.addr] == testSelectSampleCount && srvB.probes.Load() >= 3
+		return counts[addrA] == 0 && counts[addrB] == testSelectSampleCount && bProbes.Load() >= 3
 	}, testEventuallyWait, testEventuallyTick)
 
 	warnRec, ok := logs.findFirst(slog.LevelWarn, "upstream endpoint marked unhealthy")
@@ -374,6 +439,8 @@ func TestUpstreamHealth_TimeoutIsolation(t *testing.T) {
 }
 
 func TestUpstreamHealth_InitialSyncRound(t *testing.T) {
+	logs := captureDefaultSlog(t)
+
 	srvA := newHealthProbeServer(t, http.StatusOK)
 	addrA := srvA.addr
 	srvA.server.Close() // Closed before creating upstream so initial round sees connection failure.
@@ -414,12 +481,19 @@ func TestUpstreamHealth_InitialSyncRound(t *testing.T) {
 	counts := selectAddrs(t, u, testSelectSampleCount, nil)
 	assert.Zero(t, counts[addrA], "closed endpoint must be unhealthy immediately after newUpstream")
 	assert.Equal(t, testSelectSampleCount, counts[srvB.addr])
+
+	warnRec, ok := logs.findFirst(slog.LevelWarn, "upstream endpoint marked unhealthy")
+	require.True(t, ok)
+	reason, ok := warnRec.attrs["reason"].(string)
+	require.True(t, ok)
+	assert.NotEqual(t, "timeout", reason)
+	assert.Contains(t, reason, "connection refused")
 }
 
 func TestUpstreamHealth_FailOpenAndRecovery(t *testing.T) {
 	logs := captureDefaultSlog(t)
 
-	srvA := newHealthProbeServer(t, http.StatusServiceUnavailable)
+	srvA := newHealthProbeServer(t, http.StatusOK)
 	srvB := newHealthProbeServer(t, http.StatusServiceUnavailable)
 
 	bifrost := newHealthTestBifrost(t, 0, time.Second)
@@ -431,7 +505,7 @@ func TestUpstreamHealth_FailOpenAndRecovery(t *testing.T) {
 				Path:             testHealthPath,
 				Interval:         testCheckInterval,
 				Timeout:          testCheckTimeout,
-				FailureThreshold: new(testDefaultThreshold),
+				FailureThreshold: new(1),
 				SuccessThreshold: new(testDefaultThreshold),
 			},
 		},
@@ -443,12 +517,32 @@ func TestUpstreamHealth_FailOpenAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = u.Close() })
 
+	// At the exact moment the last healthy endpoint logs unhealthy, fail-open must already be active.
+	eps := u.Endpoints()
+	require.Len(t, eps, 2)
+	var failOpenAtLog atomic.Bool
+	var availableAtLog atomic.Bool
+	logs.mu.Lock()
+	logs.onHandle = func(r slog.Record) {
+		if r.Message == "upstream endpoint marked unhealthy" {
+			failOpenAtLog.Store(u.health.failOpen.Load())
+			allAvail := eps[0].State.IsAvailable() && eps[1].State.IsAvailable()
+			availableAtLog.Store(allAvail)
+		}
+	}
+	logs.mu.Unlock()
+
+	srvA.status.Store(http.StatusServiceUnavailable)
+
 	// All endpoints unhealthy -> fail open: both selectable, Warn logged once.
 	const minProbesWhileOpen = 4
 	require.Eventually(t, func() bool {
 		return srvA.probes.Load() >= minProbesWhileOpen &&
 			logs.countByMsg(slog.LevelWarn, "all endpoints failed active health check, sending to all") == 1
 	}, testEventuallyWait, testEventuallyTick)
+
+	assert.True(t, failOpenAtLog.Load(), "fail-open flag must be set before marking last endpoint unhealthy")
+	assert.True(t, availableAtLog.Load(), "no window may exist where all endpoints are unavailable")
 
 	counts := selectAddrs(t, u, testDefaultThreshold*2, nil)
 	assert.Positive(t, counts[srvA.addr])
@@ -537,8 +631,9 @@ func TestUpstreamHealth_PassiveDisabledIgnoresBusiness503(t *testing.T) {
 
 func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 	t.Run("Close stops active health check goroutine", func(t *testing.T) {
+		ignore := goleak.IgnoreCurrent()
 		t.Cleanup(func() {
-			goleak.VerifyNone(t, goleak.IgnoreCurrent())
+			goleak.VerifyNone(t, ignore)
 		})
 
 		srvA := newHealthProbeServer(t, http.StatusOK)
@@ -563,14 +658,24 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 			return srvA.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
 
-		require.NoError(t, u.Close())
+		closed := make(chan error, 1)
+		go func() {
+			closed <- u.Close()
+		}()
+		select {
+		case closeErr := <-closed:
+			require.NoError(t, closeErr)
+		case <-time.After(time.Second):
+			t.Fatal("Upstream.Close did not return promptly")
+		}
 	})
 
 	t.Run("reload stops old upstream checker and starts new checker", func(t *testing.T) {
+		ignore := goleak.IgnoreCurrent()
 		t.Cleanup(func() {
 			goleak.VerifyNone(
 				t,
-				goleak.IgnoreCurrent(),
+				ignore,
 				goleak.IgnoreTopFunction("github.com/nite-coder/bifrost/pkg/timecache.(*TimeCache).refresh"),
 			)
 		})
@@ -634,10 +739,11 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 	})
 
 	t.Run("consecutive reloads stop first and second generation checkers", func(t *testing.T) {
+		ignore := goleak.IgnoreCurrent()
 		t.Cleanup(func() {
 			goleak.VerifyNone(
 				t,
-				goleak.IgnoreCurrent(),
+				ignore,
 				goleak.IgnoreTopFunction("github.com/nite-coder/bifrost/pkg/timecache.(*TimeCache).refresh"),
 			)
 		})
@@ -751,6 +857,8 @@ func TestUpstreamHealth_CustomPort(t *testing.T) {
 	})
 
 	t.Run("explicit port overrides target port", func(t *testing.T) {
+		logs := captureDefaultSlog(t)
+
 		healthSrv := newHealthProbeServer(t, http.StatusOK)
 		_, portStr, err := net.SplitHostPort(healthSrv.addr)
 		require.NoError(t, err)
@@ -785,14 +893,14 @@ func TestUpstreamHealth_CustomPort(t *testing.T) {
 			return healthSrv.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
 		assert.Zero(t, targetA.probes.Load(), "target's own port must not be probed when port is overridden")
-
-		ep := u.Endpoints()[0]
-		assert.True(t, ep.State.IsActiveHealthy())
+		assert.Empty(t, logs.snapshot(), "target must stay healthy while override health port returns 200")
 
 		healthSrv.status.Store(http.StatusServiceUnavailable)
 		require.Eventually(t, func() bool {
-			return !ep.State.IsActiveHealthy()
+			rec, ok := logs.findFirst(slog.LevelWarn, "upstream endpoint marked unhealthy")
+			return ok && rec.attrs["target"] == targetA.addr && rec.attrs["reason"] == "status 503"
 		}, testEventuallyWait, testEventuallyTick)
+		assert.Zero(t, targetA.probes.Load())
 	})
 }
 
@@ -965,8 +1073,7 @@ func TestUpstreamHealth_DisabledUnchanged(t *testing.T) {
 	require.ErrorIs(t, err, balancer.ErrNotAvailable)
 }
 
-func TestUpstreamHealth_HelpersCheckEndpointState(t *testing.T) {
-	// Ensure target.Endpoint state fields are initialized healthy when active check is disabled.
+func TestUpstreamHealth_DisabledInitialEndpointAvailable(t *testing.T) {
 	bifrost := newHealthTestBifrost(t, 0, time.Second)
 	u, err := newUpstream(bifrost, config.UpstreamOptions{
 		ID:       "state-init",
@@ -980,9 +1087,246 @@ func TestUpstreamHealth_HelpersCheckEndpointState(t *testing.T) {
 
 	eps := u.Endpoints()
 	require.Len(t, eps, 1)
-	assert.True(t, eps[0].State.IsActiveHealthy())
 	assert.True(t, eps[0].State.IsAvailable())
+
+	selected, err := u.Balancer().Select(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1:65432", selected.Address)
 }
 
-// Verify endpoint type remains compatible with target.Endpoint.
-var _ *target.Endpoint
+func TestUpstreamHealth_DefaultThresholds(t *testing.T) {
+	srvA := newHealthProbeServer(t, http.StatusOK)
+	srvB := newHealthProbeServer(t, http.StatusOK)
+
+	bifrost := newHealthTestBifrost(t, 0, time.Second)
+	u, err := newUpstream(bifrost, config.UpstreamOptions{
+		ID:       "default-thresholds",
+		Balancer: config.BalancerOptions{Type: "round_robin"},
+		HealthCheck: config.HealthCheckOptions{
+			Active: config.ActiveHealthOptions{
+				Path:     testHealthPath,
+				Interval: testCheckInterval,
+				Timeout:  testCheckTimeout,
+			},
+		},
+		Targets: []config.TargetOptions{
+			{Target: srvA.addr, Weight: 1},
+			{Target: srvB.addr, Weight: 1},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	// Default failure_threshold=1 removes A on the first 503.
+	srvA.status.Store(http.StatusServiceUnavailable)
+	require.Eventually(t, func() bool {
+		counts := selectAddrs(t, u, testSelectSampleCount, nil)
+		return counts[srvA.addr] == 0 && counts[srvB.addr] == testSelectSampleCount
+	}, testEventuallyWait, testEventuallyTick)
+
+	// Default success_threshold=1 restores A on the first 200.
+	srvA.status.Store(http.StatusOK)
+	require.Eventually(t, func() bool {
+		counts := selectAddrs(t, u, testDefaultThreshold*2, nil)
+		return counts[srvA.addr] > 0 && counts[srvB.addr] > 0
+	}, testEventuallyWait, testEventuallyTick)
+}
+
+func TestUpstreamHealth_RedirectCountsAsFailure(t *testing.T) {
+	logs := captureDefaultSlog(t)
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testHealthPath {
+			http.Redirect(w, r, "/ok", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srvA.Close)
+	addrA := srvA.Listener.Addr().String()
+
+	srvB := newHealthProbeServer(t, http.StatusOK)
+
+	bifrost := newHealthTestBifrost(t, 0, time.Second)
+	u, err := newUpstream(bifrost, config.UpstreamOptions{
+		ID:       "redirect-fail",
+		Balancer: config.BalancerOptions{Type: "round_robin"},
+		HealthCheck: config.HealthCheckOptions{
+			Active: config.ActiveHealthOptions{
+				Path:     testHealthPath,
+				Interval: testCheckInterval,
+				Timeout:  testCheckTimeout,
+			},
+		},
+		Targets: []config.TargetOptions{
+			{Target: addrA, Weight: 1},
+			{Target: srvB.addr, Weight: 1},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	counts := selectAddrs(t, u, testSelectSampleCount, nil)
+	assert.Zero(t, counts[addrA], "302 redirect probe must mark endpoint unhealthy")
+	assert.Equal(t, testSelectSampleCount, counts[srvB.addr])
+
+	warnRec, ok := logs.findFirst(slog.LevelWarn, "upstream endpoint marked unhealthy")
+	require.True(t, ok)
+	assert.Equal(t, "status 302", warnRec.attrs["reason"])
+}
+
+func TestActiveChecker_CanceledRunRoundCommitsNothing(t *testing.T) {
+	logs := captureDefaultSlog(t)
+
+	srvA := newHealthProbeServer(t, http.StatusOK)
+	srvB := newHealthProbeServer(t, http.StatusOK)
+
+	const longInterval = 5 * time.Second
+	bifrost := newHealthTestBifrost(t, 0, time.Second)
+	u, err := newUpstream(bifrost, config.UpstreamOptions{
+		ID:       "canceled-round",
+		Balancer: config.BalancerOptions{Type: "round_robin"},
+		HealthCheck: config.HealthCheckOptions{
+			Active: config.ActiveHealthOptions{
+				Path:     testHealthPath,
+				Interval: longInterval,
+				Timeout:  200 * time.Millisecond,
+			},
+		},
+		Targets: []config.TargetOptions{
+			{Target: srvA.addr, Weight: 1},
+			{Target: srvB.addr, Weight: 1},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	srvA.status.Store(http.StatusServiceUnavailable)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	u.health.runRound(canceledCtx, roundPeriodic)
+
+	counts := selectAddrs(t, u, testDefaultThreshold*2, nil)
+	assert.Positive(t, counts[srvA.addr], "canceled round must not commit failure state")
+	assert.Empty(t, logs.snapshot(), "canceled round must not emit logs")
+}
+
+func TestUpstreamHealth_FailOpenRecomputedOnEndpointChange(t *testing.T) {
+	logs := captureDefaultSlog(t)
+
+	srvA := newHealthProbeServer(t, http.StatusOK)
+	srvB := newHealthProbeServer(t, http.StatusServiceUnavailable)
+	srvC := newHealthProbeServer(t, http.StatusOK)
+
+	const longInterval = 5 * time.Second
+	bifrost := newHealthTestBifrost(t, 0, time.Second)
+	u, err := newUpstream(bifrost, config.UpstreamOptions{
+		ID:       "recompute-fail-open",
+		Balancer: config.BalancerOptions{Type: "round_robin"},
+		HealthCheck: config.HealthCheckOptions{
+			Active: config.ActiveHealthOptions{
+				Path:     testHealthPath,
+				Interval: longInterval,
+				Timeout:  200 * time.Millisecond,
+			},
+		},
+		Targets: []config.TargetOptions{
+			{Target: srvA.addr, Weight: 1},
+			{Target: srvB.addr, Weight: 1},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	// Discovery removes the only healthy endpoint (A), leaving only unhealthy B.
+	addrB, err := net.ResolveTCPAddr("tcp", srvB.addr)
+	require.NoError(t, err)
+	err = u.refreshEndpoints([]provider.DiscoveryResult{
+		{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+	})
+	require.NoError(t, err)
+
+	eps := u.Endpoints()
+	require.Len(t, eps, 1)
+	assert.True(t, eps[0].State.IsAvailable(), "fail open must be recomputed immediately on endpoint removal")
+	selected, err := u.Balancer().Select(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, srvB.addr, selected.Address)
+	assert.Equal(t, 1, logs.countByMsg(slog.LevelWarn, "all endpoints failed active health check, sending to all"))
+
+	// Discovery adds healthy C while in fail-open -> exits fail-open immediately (Notice logged once).
+	addrC, err := net.ResolveTCPAddr("tcp", srvC.addr)
+	require.NoError(t, err)
+	err = u.refreshEndpoints([]provider.DiscoveryResult{
+		{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+		{Target: srvC.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrC, 1)}},
+	})
+	require.NoError(t, err)
+
+	counts := selectAddrs(t, u, testSelectSampleCount, nil)
+	assert.Zero(t, counts[srvB.addr], "unhealthy B must be excluded once healthy C is added")
+	assert.Equal(t, testSelectSampleCount, counts[srvC.addr])
+	assert.Equal(t, 1, logs.countByMsg(log.LevelNotice, "upstream endpoint recovered, exiting fail-open mode"))
+}
+
+func TestUpstreamHealth_RemovedAndReaddedEndpointResetsCounts(t *testing.T) {
+	srvA := newHealthProbeServer(t, http.StatusOK)
+	srvB := newHealthProbeServer(t, http.StatusOK)
+
+	const longInterval = 5 * time.Second
+	bifrost := newHealthTestBifrost(t, 0, time.Second)
+	u, err := newUpstream(bifrost, config.UpstreamOptions{
+		ID:       "reset-counts",
+		Balancer: config.BalancerOptions{Type: "round_robin"},
+		HealthCheck: config.HealthCheckOptions{
+			Active: config.ActiveHealthOptions{
+				Path:             testHealthPath,
+				Interval:         longInterval,
+				Timeout:          200 * time.Millisecond,
+				FailureThreshold: new(testDefaultThreshold),
+				SuccessThreshold: new(1),
+			},
+		},
+		Targets: []config.TargetOptions{
+			{Target: srvA.addr, Weight: 1},
+			{Target: srvB.addr, Weight: 1},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+
+	// 1st failure on A (< threshold 2) -> still selectable.
+	srvA.status.Store(http.StatusServiceUnavailable)
+	u.health.runRound(context.Background(), roundPeriodic)
+	counts := selectAddrs(t, u, testDefaultThreshold*2, nil)
+	assert.Positive(t, counts[srvA.addr])
+
+	// Remove A, then re-add A before the next round runs.
+	addrA, err := net.ResolveTCPAddr("tcp", srvA.addr)
+	require.NoError(t, err)
+	addrB, err := net.ResolveTCPAddr("tcp", srvB.addr)
+	require.NoError(t, err)
+
+	err = u.refreshEndpoints([]provider.DiscoveryResult{
+		{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+	})
+	require.NoError(t, err)
+
+	err = u.refreshEndpoints([]provider.DiscoveryResult{
+		{Target: srvA.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrA, 1)}},
+		{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+	})
+	require.NoError(t, err)
+
+	// First failure after re-add must start from zero counts and keep A selectable.
+	u.health.runRound(context.Background(), roundPeriodic)
+	afterFirstAfterReadd := selectAddrs(t, u, testDefaultThreshold*2, nil)
+	assert.Positive(t, afterFirstAfterReadd[srvA.addr], "re-added endpoint must start with zero failure count")
+
+	// Second failure after re-add reaches threshold 2 and removes A.
+	u.health.runRound(context.Background(), roundPeriodic)
+	afterSecondAfterReadd := selectAddrs(t, u, testSelectSampleCount, nil)
+	assert.Zero(t, afterSecondAfterReadd[srvA.addr])
+	assert.Equal(t, testSelectSampleCount, afterSecondAfterReadd[srvB.addr])
+}

@@ -58,6 +58,7 @@ type activeChecker struct {
 	successThreshold int
 	client           *http.Client
 	failOpen         atomic.Bool
+	mu               sync.Mutex
 	counts           map[string]*endpointHealthCounts
 	cancel           context.CancelFunc
 	done             chan struct{}
@@ -89,6 +90,9 @@ func newActiveChecker(upstream *Upstream, opts config.ActiveHealthOptions) *acti
 		client: &http.Client{
 			Timeout:   opts.Timeout,
 			Transport: &http.Transport{},
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		counts: make(map[string]*endpointHealthCounts),
 	}
@@ -146,39 +150,86 @@ func (c *activeChecker) runRound(ctx context.Context, mode roundMode) {
 	}
 	wg.Wait()
 
+	// Lock order must match refreshEndpoints: upstream.mu before checker.mu.
+	c.upstream.mu.RLock()
+	defer c.upstream.mu.RUnlock()
+
+	current := c.upstream.flattenEndpoints()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if ctx.Err() != nil {
 		return
 	}
 
-	activeAddrs := make(map[string]struct{}, len(endpoints))
-	for _, ep := range endpoints {
-		activeAddrs[ep.Address] = struct{}{}
+	currentByAddr := make(map[string]*target.Endpoint, len(current))
+	nextHealthyByAddr := make(map[string]bool, len(current))
+	for _, ep := range current {
+		currentByAddr[ep.Address] = ep
+		nextHealthyByAddr[ep.Address] = ep.State.IsActiveHealthy()
 	}
-	for addr := range c.counts {
-		if _, ok := activeAddrs[addr]; !ok {
-			delete(c.counts, addr)
+	c.pruneCountsLocked(currentByAddr)
+
+	activeResults := make([]probeResult, 0, len(results))
+	for _, res := range results {
+		cur, exists := currentByAddr[res.ep.Address]
+		if !exists || cur.State != res.ep.State {
+			continue
 		}
+		eval := c.evaluateResult(res, mode)
+		res.nextHealthy = eval.nextHealthy
+		res.changed = eval.changed
+		res.failures = eval.failures
+		nextHealthyByAddr[res.ep.Address] = eval.nextHealthy
+		activeResults = append(activeResults, res)
 	}
 
-	allUnhealthy := len(results) > 0
-	for i := range results {
-		eval := c.evaluateResult(results[i], mode)
-		results[i].nextHealthy = eval.nextHealthy
-		results[i].changed = eval.changed
-		results[i].failures = eval.failures
-		if eval.nextHealthy {
+	allUnhealthy := len(current) > 0
+	for _, healthy := range nextHealthyByAddr {
+		if healthy {
 			allUnhealthy = false
+			break
 		}
 	}
 
 	if allUnhealthy {
-		c.enterFailOpen(ctx, len(endpoints))
+		c.enterFailOpen(ctx, len(current))
 	}
-	for _, res := range results {
+	for _, res := range activeResults {
 		c.commitResult(ctx, res)
 	}
 	if !allUnhealthy {
+		c.exitFailOpen(ctx, len(current))
+	}
+}
+
+func (c *activeChecker) reconcile(ctx context.Context, endpoints []*target.Endpoint) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	currentByAddr := make(map[string]*target.Endpoint, len(endpoints))
+	allUnhealthy := len(endpoints) > 0
+	for _, ep := range endpoints {
+		currentByAddr[ep.Address] = ep
+		if ep.State.IsActiveHealthy() {
+			allUnhealthy = false
+		}
+	}
+	c.pruneCountsLocked(currentByAddr)
+
+	if allUnhealthy {
+		c.enterFailOpen(ctx, len(endpoints))
+	} else {
 		c.exitFailOpen(ctx, len(endpoints))
+	}
+}
+
+func (c *activeChecker) pruneCountsLocked(currentByAddr map[string]*target.Endpoint) {
+	for addr := range c.counts {
+		if _, ok := currentByAddr[addr]; !ok {
+			delete(c.counts, addr)
+		}
 	}
 }
 
@@ -188,10 +239,7 @@ func (c *activeChecker) checkEndpoint(ctx context.Context, address string) (bool
 		return false, err.Error()
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, c.options.Timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, c.method, targetURL, nil)
+	req, err := http.NewRequestWithContext(ctx, c.method, targetURL, nil)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -234,9 +282,6 @@ func (c *activeChecker) buildCheckURL(address string) (string, error) {
 
 func (c *activeChecker) evaluateResult(res probeResult, mode roundMode) healthEvaluation {
 	ep := res.ep
-	if ep == nil || ep.State == nil {
-		return healthEvaluation{nextHealthy: true}
-	}
 
 	cnt, exists := c.counts[ep.Address]
 	if !exists {
@@ -275,7 +320,7 @@ func (c *activeChecker) evaluateResult(res probeResult, mode roundMode) healthEv
 }
 
 func (c *activeChecker) commitResult(ctx context.Context, res probeResult) {
-	if res.ep == nil || res.ep.State == nil || !res.changed {
+	if !res.changed {
 		return
 	}
 

@@ -305,6 +305,10 @@ func (u *Upstream) refreshEndpoints(results []provider.DiscoveryResult) error {
 
 	u.rebuildBalancer(flat)
 
+	if u.health != nil {
+		u.health.reconcile(context.Background(), flat)
+	}
+
 	for _, ch := range u.subscribers {
 		select {
 		case ch <- flat:
