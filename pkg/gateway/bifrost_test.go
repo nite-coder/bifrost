@@ -171,7 +171,8 @@ func TestBifrost(t *testing.T) {
 	probeHTTPClient := &http.Client{
 		Timeout: 200 * time.Millisecond,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, /* #nosec G402 */
+			DisableKeepAlives: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, /* #nosec G402 */
 		},
 	}
 	probeH2Client := &http.Client{
@@ -180,6 +181,10 @@ func TestBifrost(t *testing.T) {
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, /* #nosec G402 */
 		},
 	}
+	t.Cleanup(func() {
+		probeHTTPClient.CloseIdleConnections()
+		probeH2Client.CloseIdleConnections()
+	})
 	probeOK := func(client *http.Client, url string) bool {
 		resp, probeErr := client.Get(url)
 		if probeErr != nil {
@@ -308,7 +313,12 @@ func TestBifrostShutdown(t *testing.T) {
 	require.NoError(t, err)
 
 	go bifrost.Run()
-	client := &http.Client{Timeout: 200 * time.Millisecond}
+	client := &http.Client{
+		Timeout: 200 * time.Millisecond,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
 	require.Eventually(t, func() bool {
 		resp, probeErr := client.Get("http://localhost:" + port + "/")
 		if probeErr != nil {
@@ -317,6 +327,7 @@ func TestBifrostShutdown(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp.StatusCode > 0
 	}, 5*time.Second, 50*time.Millisecond, "Server failed to start")
+	client.CloseIdleConnections()
 
 	// Test Shutdown
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
