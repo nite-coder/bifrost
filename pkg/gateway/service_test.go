@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nite-coder/bifrost/pkg/balancer/weighted"
 	"github.com/nite-coder/bifrost/pkg/config"
 	"github.com/nite-coder/bifrost/pkg/proxy"
 	"github.com/nite-coder/bifrost/pkg/resolver"
@@ -344,9 +343,6 @@ func TestServiceGetters(t *testing.T) {
 }
 
 func TestLoadModels(t *testing.T) {
-	err := weighted.Init()
-	require.NoError(t, err)
-
 	dnsResolver, err := resolver.NewResolver(resolver.Options{})
 	require.NoError(t, err)
 

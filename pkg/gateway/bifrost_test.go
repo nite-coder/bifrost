@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
 
+	"github.com/nite-coder/bifrost/pkg/balancer/chash"
+	"github.com/nite-coder/bifrost/pkg/balancer/random"
 	"github.com/nite-coder/bifrost/pkg/balancer/roundrobin"
+	"github.com/nite-coder/bifrost/pkg/balancer/weighted"
 	"github.com/nite-coder/bifrost/pkg/config"
 	"github.com/nite-coder/bifrost/pkg/middleware/cors"
 )
@@ -25,6 +28,9 @@ import (
 func TestMain(m *testing.M) {
 	_ = cors.Init()
 	_ = roundrobin.Init()
+	_ = random.Init()
+	_ = weighted.Init()
+	_ = chash.Init()
 	m.Run()
 }
 

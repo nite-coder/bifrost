@@ -379,24 +379,43 @@ upstreams:
       passive:
         max_fails: 1
         fail_timeout: 10s
+      # active:
+      #   path: "/readyz"
+      #   method: "GET"
+      #   interval: 1s
+      #   timeout: 500ms
+      #   port: 0
+      #   success_threshold: 2
+      #   failure_threshold: 2
     targets:
       - target: "127.0.0.1:8000"
         weight: 1
 ```
 
-| Field                             | Type                | Default       | Description                                                                              |
-| --------------------------------- | ------------------- | ------------- | ---------------------------------------------------------------------------------------- |
-| balancer.type                     | `string`            | `round_robin` | Load balancing algorithm; supports `round_robin`、`random`、`weighted`、`chash`          |
-| balancer.params                   | `map[string]string` |               | `hash_on` variable used for hash-based load balancing, effective only if type is `chash` |
-| discovery.type                    | `string`            |               | discovery type.  Please refer to [Provider](./providers.md)                              |
-| discovery.name                    | `string`            |               | discovery name                                                                           |
-| discovery.namespace               | `string`            |               | discovery namespace                                                                      |
-| health_check.passive.fail_timeout | `time.Duration`     | `0`           | Time window for tracking failure counts                                                  |
-| health_check.passive.max_fails    | `int32`             | `0`           | Maximum failure count; `0` - indicates no limit                                          |
-| health_check.passive.fail_timeout | `time.Duration`     | `0`           | Time window for tracking failure counts                                                  |
-| targets.target                    | `string`            |               | Target address                                                                           |
-| targets.weight                    | `int32`             | `1`           | Weight for load balancing                                                                |
-| targets.tags                      | `map[string]string` |               | target's tags                                                                            |
+| Field                                  | Type                | Default       | Description                                                                              |
+| -------------------------------------- | ------------------- | ------------- | ---------------------------------------------------------------------------------------- |
+| balancer.type                          | `string`            | `round_robin` | Load balancing algorithm; supports `round_robin`、`random`、`weighted`、`chash`          |
+| balancer.params                        | `map[string]string` |               | `hash_on` variable used for hash-based load balancing, effective only if type is `chash` |
+| discovery.type                         | `string`            |               | discovery type.  Please refer to [Provider](./providers.md)                              |
+| discovery.name                         | `string`            |               | discovery name                                                                           |
+| discovery.namespace                    | `string`            |               | discovery namespace                                                                      |
+| health_check.passive.fail_timeout      | `time.Duration`     | `0`           | Time window for tracking failure counts                                                  |
+| health_check.passive.max_fails         | `int32`             | `0`           | Maximum failure count; `0` - indicates no limit                                          |
+| health_check.active.path               | `string`            |               | HTTP request path for active health checks; non-empty enables active health checking     |
+| health_check.active.method             | `string`            | `GET`         | HTTP method used for active health check probes                                          |
+| health_check.active.interval           | `time.Duration`     |               | Probe interval; required and must be `> 0` when `active.path` is non-empty               |
+| health_check.active.timeout            | `time.Duration`     |               | Per-probe timeout; required and must satisfy `0 < timeout < interval` when enabled       |
+| health_check.active.port               | `int`               | `0`           | Override probe port; `0` uses each endpoint's own port                                   |
+| health_check.active.success_threshold  | `int`               | `1`           | Consecutive 2xx probes required to mark an unhealthy endpoint healthy (`>= 1` if set)    |
+| health_check.active.failure_threshold  | `int`               | `1`           | Consecutive failed probes required to mark a healthy endpoint unhealthy (`>= 1` if set)  |
+| targets.target                         | `string`            |               | Target address                                                                           |
+| targets.weight                         | `int32`             | `1`           | Weight for load balancing                                                                |
+| targets.tags                           | `map[string]string` |               | target's tags                                                                            |
+
+Active health check behavior:
+- **Initial synchronous round**: When an upstream with `health_check.active.path` is created, Bifrost probes all endpoints in parallel once before returning; each endpoint's initial active health state is set directly from that first probe result regardless of `failure_threshold` or `success_threshold`.
+- **Fail open**: When all endpoints of an upstream are active-unhealthy, Bifrost enters fail-open mode (logs a `Warn` once and allows routing to all endpoints, still honoring passive health check rules if enabled) until at least one endpoint recovers (logs a `Notice` once).
+- **Protocol**: Active health checks always probe endpoints over `http://` even if the service proxies to an `https` backend.
 
 ## ai
 

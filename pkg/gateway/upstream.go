@@ -36,11 +36,15 @@ type Upstream struct {
 	balancer      atomic.Value
 	watchOnce     sync.Once
 	cancel        context.CancelFunc
+	health        *activeChecker
 	isExclusive   atomic.Bool
 }
 
-// Close shuts down the upstream, cancels watches, and closes subscribers.
+// Close shuts down the upstream, stops active health checks, cancels watches, and closes subscribers.
 func (u *Upstream) Close() error {
+	if u.health != nil {
+		u.health.stop()
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.cancel != nil {
@@ -146,8 +150,16 @@ func newUpstream(bifrost *Bifrost, upstreamOptions config.UpstreamOptions) (*Ups
 		}
 	}
 
+	if upstreamOptions.HealthCheck.Active.Path != "" {
+		upstream.health = newActiveChecker(upstream, upstreamOptions.HealthCheck.Active)
+	}
+
 	if err = upstream.refreshEndpoints(nil); err != nil {
 		return nil, err
+	}
+	if upstream.health != nil {
+		upstream.health.runRound(context.Background(), roundInitial)
+		upstream.health.start()
 	}
 	return upstream, nil
 }
@@ -258,6 +270,9 @@ func (u *Upstream) refreshEndpoints(results []provider.DiscoveryResult) error {
 				newMap[address] = ep
 			} else {
 				state := target.NewState(maxFails, failTimeout)
+				if u.health != nil {
+					state.SetFailOpenFlag(&u.health.failOpen)
+				}
 				tags := make(map[string]string)
 				maps.Copy(tags, inst.Tags())
 				if _, ok := tags["server_name"]; !ok {
