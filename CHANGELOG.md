@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Changed
 
+- **Breaking:** replace `gopkg.in/yaml.v3` with `go.yaml.in/yaml/v4`; `config.Options.RoutesMap` and `UnmarshalYAML` take a v4 node, so importers decoding bifrost config types must use `go.yaml.in/yaml/v4`, and YAML error messages follow v4's wording ([#151](https://github.com/nite-coder/bifrost/pull/151) by [0x5487](https://github.com/0x5487))
 - Bump all packages and drop Go v1.25 support ([#146](https://github.com/nite-coder/bifrost/pull/146) by [0x5487](https://github.com/0x5487))
 
 
