@@ -204,23 +204,38 @@ func (c *activeChecker) runRound(ctx context.Context, mode roundMode) {
 	}
 }
 
-func (c *activeChecker) reconcile(ctx context.Context, endpoints []*target.Endpoint) {
+func allEndpointsUnhealthy(endpoints []*target.Endpoint) bool {
+	if len(endpoints) == 0 {
+		return false
+	}
+	for _, ep := range endpoints {
+		if ep.State.IsActiveHealthy() {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *activeChecker) enterFailOpenIfAllUnhealthy(ctx context.Context, endpoints []*target.Endpoint) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if allEndpointsUnhealthy(endpoints) {
+		c.enterFailOpen(ctx, len(endpoints))
+	}
+}
+
+func (c *activeChecker) reconcileAfterRebuild(ctx context.Context, endpoints []*target.Endpoint) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	currentByAddr := make(map[string]*target.Endpoint, len(endpoints))
-	allUnhealthy := len(endpoints) > 0
 	for _, ep := range endpoints {
 		currentByAddr[ep.Address] = ep
-		if ep.State.IsActiveHealthy() {
-			allUnhealthy = false
-		}
 	}
 	c.pruneCountsLocked(currentByAddr)
 
-	if allUnhealthy {
-		c.enterFailOpen(ctx, len(endpoints))
-	} else {
+	if !allEndpointsUnhealthy(endpoints) {
 		c.exitFailOpen(ctx, len(endpoints))
 	}
 }

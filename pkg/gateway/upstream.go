@@ -37,6 +37,8 @@ type Upstream struct {
 	watchOnce     sync.Once
 	cancel        context.CancelFunc
 	health        *activeChecker
+	beforeRebuild func() // test seam
+	afterRebuild  func() // test seam
 	isExclusive   atomic.Bool
 }
 
@@ -303,10 +305,19 @@ func (u *Upstream) refreshEndpoints(results []provider.DiscoveryResult) error {
 	}
 	u.endpointsHash = newHash
 
+	if u.health != nil {
+		u.health.enterFailOpenIfAllUnhealthy(context.Background(), flat)
+	}
+	if u.beforeRebuild != nil {
+		u.beforeRebuild()
+	}
 	u.rebuildBalancer(flat)
+	if u.afterRebuild != nil {
+		u.afterRebuild()
+	}
 
 	if u.health != nil {
-		u.health.reconcile(context.Background(), flat)
+		u.health.reconcileAfterRebuild(context.Background(), flat)
 	}
 
 	for _, ch := range u.subscribers {

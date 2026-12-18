@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -1337,4 +1338,116 @@ func TestUpstreamHealth_RemovedAndReaddedEndpointResetsCounts(t *testing.T) {
 	afterSecondAfterReadd := selectAddrs(t, u, testSelectSampleCount, nil)
 	assert.Zero(t, afterSecondAfterReadd[srvA.addr])
 	assert.Equal(t, testSelectSampleCount, afterSecondAfterReadd[srvB.addr])
+}
+
+func TestUpstreamHealth_RefreshFailOpenWindow(t *testing.T) {
+	t.Run("removing last healthy endpoint never exposes an all-unavailable window after rebuild", func(t *testing.T) {
+		srvA := newHealthProbeServer(t, http.StatusOK)
+		srvB := newHealthProbeServer(t, http.StatusServiceUnavailable)
+
+		const longInterval = 5 * time.Second
+		bifrost := newHealthTestBifrost(t, 0, time.Second)
+		u, err := newUpstream(bifrost, config.UpstreamOptions{
+			ID:       "window-enter",
+			Balancer: config.BalancerOptions{Type: "round_robin"},
+			HealthCheck: config.HealthCheckOptions{
+				Active: config.ActiveHealthOptions{
+					Path:     testHealthPath,
+					Interval: longInterval,
+					Timeout:  200 * time.Millisecond,
+				},
+			},
+			Targets: []config.TargetOptions{
+				{Target: srvA.addr, Weight: 1},
+				{Target: srvB.addr, Weight: 1},
+			},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = u.Close() })
+
+		addrB, err := net.ResolveTCPAddr("tcp", srvB.addr)
+		require.NoError(t, err)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		u.afterRebuild = func() {
+			close(entered)
+			<-release
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- u.refreshEndpoints([]provider.DiscoveryResult{
+				{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+			})
+		}()
+
+		<-entered
+		unavailable := 0
+		for range testSelectSampleCount {
+			_, selErr := u.Balancer().Select(context.Background(), nil)
+			if errors.Is(selErr, balancer.ErrNotAvailable) {
+				unavailable++
+			}
+		}
+		close(release)
+		require.NoError(t, <-done)
+		assert.Zero(t, unavailable, "selections after rebuild must not fail while entering fail-open")
+	})
+
+	t.Run("adding healthy endpoint never exits fail-open before rebuild publishes it", func(t *testing.T) {
+		srvA := newHealthProbeServer(t, http.StatusOK)
+		srvB := newHealthProbeServer(t, http.StatusServiceUnavailable)
+
+		const longInterval = 5 * time.Second
+		bifrost := newHealthTestBifrost(t, 0, time.Second)
+		u, err := newUpstream(bifrost, config.UpstreamOptions{
+			ID:       "window-exit",
+			Balancer: config.BalancerOptions{Type: "round_robin"},
+			HealthCheck: config.HealthCheckOptions{
+				Active: config.ActiveHealthOptions{
+					Path:     testHealthPath,
+					Interval: longInterval,
+					Timeout:  200 * time.Millisecond,
+				},
+			},
+			Targets: []config.TargetOptions{
+				{Target: srvB.addr, Weight: 1},
+			},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = u.Close() })
+
+		addrA, err := net.ResolveTCPAddr("tcp", srvA.addr)
+		require.NoError(t, err)
+		addrB, err := net.ResolveTCPAddr("tcp", srvB.addr)
+		require.NoError(t, err)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		u.beforeRebuild = func() {
+			close(entered)
+			<-release
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- u.refreshEndpoints([]provider.DiscoveryResult{
+				{Target: srvA.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrA, 1)}},
+				{Target: srvB.addr, Weight: 1, Nodes: []provider.Instancer{provider.NewInstance(addrB, 1)}},
+			})
+		}()
+
+		<-entered
+		unavailable := 0
+		for range testSelectSampleCount {
+			_, selErr := u.Balancer().Select(context.Background(), nil)
+			if errors.Is(selErr, balancer.ErrNotAvailable) {
+				unavailable++
+			}
+		}
+		close(release)
+		require.NoError(t, <-done)
+		assert.Zero(t, unavailable, "selections before rebuild must stay fail-open until healthy endpoint is published")
+	})
 }
