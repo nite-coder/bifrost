@@ -69,11 +69,6 @@ func newActiveChecker(upstream *Upstream, opts config.ActiveHealthOptions) *acti
 		method = http.MethodGet
 	}
 
-	path := opts.Path
-	if path != "" && !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-
 	failureThreshold := 1
 	if opts.FailureThreshold != nil && *opts.FailureThreshold >= 1 {
 		failureThreshold = *opts.FailureThreshold
@@ -88,7 +83,7 @@ func newActiveChecker(upstream *Upstream, opts config.ActiveHealthOptions) *acti
 		upstream:         upstream,
 		options:          opts,
 		method:           method,
-		path:             path,
+		path:             opts.Path,
 		failureThreshold: failureThreshold,
 		successThreshold: successThreshold,
 		client: &http.Client{

@@ -845,6 +845,8 @@ func TestValidateUpstreams_ActiveHealthCheck(t *testing.T) {
 		validInterval = time.Second
 		validTimeout  = 500 * time.Millisecond
 		twoThreshold  = 2
+		maxValidPort  = 65535
+		invalidPortHi = 70000
 	)
 
 	tests := []struct {
@@ -952,6 +954,64 @@ func TestValidateUpstreams_ActiveHealthCheck(t *testing.T) {
 			wantErr:       true,
 			wantStructure: []string{"upstreams", "api", "health_check", "active", "success_threshold"},
 			wantSubstr:    "success_threshold",
+		},
+		{
+			name: "path without leading slash",
+			active: ActiveHealthOptions{
+				Path:     "readyz",
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "path"},
+			wantSubstr:    "path",
+		},
+		{
+			name: "invalid method",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Method:   "FOO",
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "method"},
+			wantSubstr:    "method",
+		},
+		{
+			name: "negative port",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Port:     -1,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "port"},
+			wantSubstr:    "port",
+		},
+		{
+			name: "port above 65535",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Port:     invalidPortHi,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "port"},
+			wantSubstr:    "port",
+		},
+		{
+			name: "valid port boundary 65535 and lowercase method",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Method:   "head",
+				Port:     maxValidPort,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr: false,
 		},
 	}
 

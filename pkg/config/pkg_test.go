@@ -324,6 +324,37 @@ func TestAndSkipResolverFunc(t *testing.T) {
         failure_threshold: 0`,
 				wantField: "failure_threshold",
 			},
+			{
+				name: "invalid method",
+				activeBlock: `        path: /readyz
+        method: FOO
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "method",
+			},
+			{
+				name: "negative port",
+				activeBlock: `        path: /readyz
+        port: -1
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "port",
+			},
+			{
+				name: "port above 65535",
+				activeBlock: `        path: /readyz
+        port: 70000
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "port",
+			},
+			{
+				name: "path without leading slash",
+				activeBlock: `        path: readyz
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "path",
+			},
 		}
 
 		for _, tt := range tests {
@@ -337,6 +368,10 @@ func TestAndSkipResolverFunc(t *testing.T) {
 				require.NoError(t, err)
 
 				_, err = TestAndSkipResolver(configPath)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantField)
+
+				_, err = Load(configPath)
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantField)
 			})

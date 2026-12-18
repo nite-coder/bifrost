@@ -609,6 +609,26 @@ func validateActiveHealthCheck(upstreamID string, active ActiveHealthOptions) er
 		return nil
 	}
 
+	const maxPort = 65535
+
+	if !strings.HasPrefix(active.Path, "/") {
+		msg := "active health check path must start with '/' for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "path"}
+		return newInvalidConfig(structure, active.Path, msg)
+	}
+
+	if active.Method != "" && !router.IsValidHTTPMethod(strings.ToUpper(strings.TrimSpace(active.Method))) {
+		msg := "active health check method '" + active.Method + "' is not valid for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "method"}
+		return newInvalidConfig(structure, active.Method, msg)
+	}
+
+	if active.Port < 0 || active.Port > maxPort {
+		msg := "active health check port must be between 0 and 65535 for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "port"}
+		return newInvalidConfig(structure, active.Port, msg)
+	}
+
 	if active.Interval <= 0 {
 		msg := "active health check interval must be greater than 0 for upstream ID: " + upstreamID
 		structure := []string{"upstreams", upstreamID, "health_check", "active", "interval"}

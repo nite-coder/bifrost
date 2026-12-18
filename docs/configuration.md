@@ -401,11 +401,11 @@ upstreams:
 | discovery.namespace                    | `string`            |               | discovery namespace                                                                      |
 | health_check.passive.fail_timeout      | `time.Duration`     | `0`           | Time window for tracking failure counts                                                  |
 | health_check.passive.max_fails         | `int32`             | `0`           | Maximum failure count; `0` - indicates no limit                                          |
-| health_check.active.path               | `string`            |               | HTTP request path for active health checks; non-empty enables active health checking     |
-| health_check.active.method             | `string`            | `GET`         | HTTP method used for active health check probes                                          |
+| health_check.active.path               | `string`            |               | HTTP request path for active health checks (must start with `/`); non-empty enables it   |
+| health_check.active.method             | `string`            | `GET`         | HTTP method used for active health check probes (must be a valid HTTP method if set)     |
 | health_check.active.interval           | `time.Duration`     |               | Probe interval; required and must be `> 0` when `active.path` is non-empty               |
 | health_check.active.timeout            | `time.Duration`     |               | Per-probe timeout; required and must satisfy `0 < timeout < interval` when enabled       |
-| health_check.active.port               | `int`               | `0`           | Override probe port; `0` uses each endpoint's own port                                   |
+| health_check.active.port               | `int`               | `0`           | Override probe port (`0`–`65535`); `0` uses each endpoint's own port                     |
 | health_check.active.success_threshold  | `int`               | `1`           | Consecutive 2xx probes required to mark an unhealthy endpoint healthy (`>= 1` if set)    |
 | health_check.active.failure_threshold  | `int`               | `1`           | Consecutive failed probes required to mark a healthy endpoint unhealthy (`>= 1` if set)  |
 | targets.target                         | `string`            |               | Target address                                                                           |
