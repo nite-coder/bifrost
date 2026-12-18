@@ -72,5 +72,5 @@ func (b *Balancer) Select(_ context.Context, _ *app.RequestContext) (*target.End
 			return ep, nil
 		}
 	}
-	return eligible[len(eligible)-1], nil
+	return nil, balancer.ErrNotAvailable
 }
