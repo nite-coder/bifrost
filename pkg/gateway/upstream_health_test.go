@@ -1095,6 +1095,8 @@ func TestUpstreamHealth_DisabledInitialEndpointAvailable(t *testing.T) {
 }
 
 func TestUpstreamHealth_DefaultThresholds(t *testing.T) {
+	logs := captureDefaultSlog(t)
+
 	srvA := newHealthProbeServer(t, http.StatusOK)
 	srvB := newHealthProbeServer(t, http.StatusOK)
 
@@ -1123,6 +1125,10 @@ func TestUpstreamHealth_DefaultThresholds(t *testing.T) {
 		counts := selectAddrs(t, u, testSelectSampleCount, nil)
 		return counts[srvA.addr] == 0 && counts[srvB.addr] == testSelectSampleCount
 	}, testEventuallyWait, testEventuallyTick)
+
+	warnRec, ok := logs.findFirst(slog.LevelWarn, "upstream endpoint marked unhealthy")
+	require.True(t, ok)
+	assert.Equal(t, int64(1), warnRec.attrs["consecutive_failures"])
 
 	// Default success_threshold=1 restores A on the first 200.
 	srvA.status.Store(http.StatusOK)
