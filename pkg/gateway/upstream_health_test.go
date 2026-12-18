@@ -632,6 +632,89 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 				newSrvHealthy.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
 	})
+
+	t.Run("consecutive reloads stop first and second generation checkers", func(t *testing.T) {
+		t.Cleanup(func() {
+			goleak.VerifyNone(
+				t,
+				goleak.IgnoreCurrent(),
+				goleak.IgnoreTopFunction("github.com/nite-coder/bifrost/pkg/timecache.(*TimeCache).refresh"),
+			)
+		})
+
+		srv1 := newHealthProbeServer(t, http.StatusOK)
+		srv2 := newHealthProbeServer(t, http.StatusOK)
+		srv3 := newHealthProbeServer(t, http.StatusOK)
+
+		buildOpts := func(addr string) config.Options {
+			opts := config.NewOptions()
+			opts.SkipResolver = true
+			opts.Upstreams["api"] = config.UpstreamOptions{
+				Balancer: config.BalancerOptions{Type: "round_robin"},
+				HealthCheck: config.HealthCheckOptions{
+					Active: config.ActiveHealthOptions{
+						Path:             testHealthPath,
+						Interval:         testCheckInterval,
+						Timeout:          testCheckTimeout,
+						FailureThreshold: new(1),
+						SuccessThreshold: new(1),
+					},
+				},
+				Targets: []config.TargetOptions{{Target: addr, Weight: 1}},
+			}
+			opts.Services["api"] = config.ServiceOptions{URL: "http://api"}
+			return opts
+		}
+
+		b, err := NewBifrost(buildOpts(srv1.addr), ModeNormal)
+		require.NoError(t, err)
+		var closeBOnce sync.Once
+		closeB := func() error {
+			var closeErr error
+			closeBOnce.Do(func() {
+				closeErr = b.Close()
+			})
+			return closeErr
+		}
+		t.Cleanup(func() { _ = closeB() })
+
+		require.Eventually(t, func() bool {
+			return srv1.probes.Load() >= 2
+		}, testEventuallyWait, testEventuallyTick)
+
+		// Reload 1 -> gen 2
+		b2, err := NewBifrost(buildOpts(srv2.addr), ModeReload)
+		require.NoError(t, err)
+		applyReloadSwap(b, b2)
+
+		gen1StoppedAt := srv1.probes.Load()
+		assert.Never(t, func() bool {
+			return srv1.probes.Load() > gen1StoppedAt
+		}, 80*time.Millisecond, testEventuallyTick)
+		require.Eventually(t, func() bool {
+			return srv2.probes.Load() >= 2
+		}, testEventuallyWait, testEventuallyTick)
+
+		// Reload 2 -> gen 3
+		b3, err := NewBifrost(buildOpts(srv3.addr), ModeReload)
+		require.NoError(t, err)
+		applyReloadSwap(b, b3)
+
+		gen2StoppedAt := srv2.probes.Load()
+		assert.Never(t, func() bool {
+			return srv2.probes.Load() > gen2StoppedAt
+		}, 80*time.Millisecond, testEventuallyTick)
+		require.Eventually(t, func() bool {
+			return srv3.probes.Load() >= 2
+		}, testEventuallyWait, testEventuallyTick)
+
+		require.NoError(t, closeB())
+
+		gen3StoppedAt := srv3.probes.Load()
+		assert.Never(t, func() bool {
+			return srv3.probes.Load() > gen3StoppedAt
+		}, 80*time.Millisecond, testEventuallyTick)
+	})
 }
 
 func TestUpstreamHealth_CustomPort(t *testing.T) {
