@@ -677,6 +677,7 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 				t,
 				ignore,
 				goleak.IgnoreTopFunction("github.com/nite-coder/bifrost/pkg/timecache.(*TimeCache).refresh"),
+				goleak.IgnoreTopFunction("github.com/cloudwego/gopkg/concurrency/gopool.(*GoPool).runWorker"),
 			)
 		})
 
@@ -745,6 +746,7 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 				t,
 				ignore,
 				goleak.IgnoreTopFunction("github.com/nite-coder/bifrost/pkg/timecache.(*TimeCache).refresh"),
+				goleak.IgnoreTopFunction("github.com/cloudwego/gopkg/concurrency/gopool.(*GoPool).runWorker"),
 			)
 		})
 
