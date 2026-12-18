@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -837,6 +838,220 @@ func TestValidateUpstreams(t *testing.T) {
 		err := validateUpstreams(options, ModeFull)
 		require.NoError(t, err)
 	})
+}
+
+func TestValidateUpstreams_ActiveHealthCheck(t *testing.T) {
+	const (
+		validInterval    = time.Second
+		validTimeout     = 500 * time.Millisecond
+		twoThreshold     = 2
+		maxValidPort     = 65535
+		invalidPort65536 = 65536
+		invalidPortHi    = 70000
+	)
+
+	tests := []struct {
+		name          string
+		active        ActiveHealthOptions
+		wantErr       bool
+		wantStructure []string
+		wantSubstr    string
+	}{
+		{
+			name: "empty path disables validation",
+			active: ActiveHealthOptions{
+				Interval:         0,
+				Timeout:          0,
+				FailureThreshold: new(0),
+				SuccessThreshold: new(0),
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid with omitted thresholds",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid with explicit thresholds",
+			active: ActiveHealthOptions{
+				Path:             "/readyz",
+				Method:           "GET",
+				Interval:         validInterval,
+				Timeout:          validTimeout,
+				FailureThreshold: new(twoThreshold),
+				SuccessThreshold: new(twoThreshold),
+			},
+			wantErr: false,
+		},
+		{
+			name: "zero interval",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Interval: 0,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "interval"},
+			wantSubstr:    "interval",
+		},
+		{
+			name: "zero timeout",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Interval: validInterval,
+				Timeout:  0,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "timeout"},
+			wantSubstr:    "timeout",
+		},
+		{
+			name: "timeout equal to interval",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Interval: validInterval,
+				Timeout:  validInterval,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "timeout"},
+			wantSubstr:    "timeout",
+		},
+		{
+			name: "timeout greater than interval",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Interval: validTimeout,
+				Timeout:  validInterval,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "timeout"},
+			wantSubstr:    "timeout",
+		},
+		{
+			name: "zero failure threshold",
+			active: ActiveHealthOptions{
+				Path:             "/readyz",
+				Interval:         validInterval,
+				Timeout:          validTimeout,
+				FailureThreshold: new(0),
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "failure_threshold"},
+			wantSubstr:    "failure_threshold",
+		},
+		{
+			name: "zero success threshold",
+			active: ActiveHealthOptions{
+				Path:             "/readyz",
+				Interval:         validInterval,
+				Timeout:          validTimeout,
+				SuccessThreshold: new(0),
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "success_threshold"},
+			wantSubstr:    "success_threshold",
+		},
+		{
+			name: "path without leading slash",
+			active: ActiveHealthOptions{
+				Path:     "readyz",
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "path"},
+			wantSubstr:    "path",
+		},
+		{
+			name: "invalid method",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Method:   "FOO",
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "method"},
+			wantSubstr:    "method",
+		},
+		{
+			name: "negative port",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Port:     -1,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "port"},
+			wantSubstr:    "port",
+		},
+		{
+			name: "port 65536",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Port:     invalidPort65536,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "port"},
+			wantSubstr:    "port",
+		},
+		{
+			name: "port above 65535",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Port:     invalidPortHi,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "port"},
+			wantSubstr:    "port",
+		},
+		{
+			name: "valid port boundary 65535 and lowercase method",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Method:   "head",
+				Port:     maxValidPort,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := NewOptions()
+			options.SkipResolver = true
+			options.Upstreams["api"] = UpstreamOptions{
+				Targets: []TargetOptions{{Target: "127.0.0.1:8080"}},
+				HealthCheck: HealthCheckOptions{
+					Active: tt.active,
+				},
+			}
+
+			err := validateUpstreams(options, ModeFull)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantSubstr)
+			var cfgErr InvalidConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			assert.Equal(t, tt.wantStructure, cfgErr.Structure)
+		})
+	}
 }
 
 func TestValidateAccessLog(t *testing.T) {

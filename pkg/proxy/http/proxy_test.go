@@ -449,7 +449,7 @@ func TestReverseProxyQuery(t *testing.T) {
 
 		r.GET("/backend", proxy.ServeHTTP)
 		go r.Spin()
-		func() {
+		defer func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
 			_ = r.Shutdown(ctx)

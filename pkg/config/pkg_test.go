@@ -288,6 +288,103 @@ func TestAndSkipResolverFunc(t *testing.T) {
 		_, err := TestAndSkipResolver(configPath)
 		require.Error(t, err)
 	})
+
+	t.Run("active health invalid config fails validation", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			activeBlock string
+			wantField   string
+		}{
+			{
+				name: "zero interval",
+				activeBlock: `        path: /readyz
+        interval: 0s
+        timeout: 500ms`,
+				wantField: "interval",
+			},
+			{
+				name: "zero timeout",
+				activeBlock: `        path: /readyz
+        interval: 1s
+        timeout: 0s`,
+				wantField: "timeout",
+			},
+			{
+				name: "timeout equal to interval",
+				activeBlock: `        path: /readyz
+        interval: 1s
+        timeout: 1s`,
+				wantField: "timeout",
+			},
+			{
+				name: "zero failure threshold",
+				activeBlock: `        path: /readyz
+        interval: 1s
+        timeout: 500ms
+        failure_threshold: 0`,
+				wantField: "failure_threshold",
+			},
+			{
+				name: "invalid method",
+				activeBlock: `        path: /readyz
+        method: FOO
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "method",
+			},
+			{
+				name: "negative port",
+				activeBlock: `        path: /readyz
+        port: -1
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "port",
+			},
+			{
+				name: "port 65536",
+				activeBlock: `        path: /readyz
+        port: 65536
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "port",
+			},
+			{
+				name: "port above 65535",
+				activeBlock: `        path: /readyz
+        port: 70000
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "port",
+			},
+			{
+				name: "path without leading slash",
+				activeBlock: `        path: readyz
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "path",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				configPath := filepath.Join(dir, "config.yaml")
+				content := "upstreams:\n  api:\n    health_check:\n      active:\n" +
+					tt.activeBlock +
+					"\n    targets:\n      - target: \"127.0.0.1:8080\"\n"
+				err := os.WriteFile(configPath, []byte(content), 0o600)
+				require.NoError(t, err)
+
+				_, err = TestAndSkipResolver(configPath)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantField)
+
+				_, err = Load(configPath)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantField)
+			})
+		}
+	})
 }
 
 func TestFindConfigurationLine(t *testing.T) {

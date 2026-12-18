@@ -177,16 +177,7 @@ func Run(mainOptions config.Options) (err error) {
 		}
 
 		if oldBifrost != nil {
-			_ = oldBifrost.Close()
-
-			// Update oldBifrost with new resources to prevent leak in next reload
-			// and to ensure GetBifrost() returns correct data
-			oldBifrost.services = newBifrost.services
-			oldBifrost.resolver = newBifrost.resolver
-			oldBifrost.middlewares = newBifrost.middlewares
-			oldBifrost.options = newBifrost.options
-			// Note: tracer/metrics providers are not updated here as they are not re-created on reload
-			// or are handled differently (tracer created but maybe not easily swappable without restart)
+			applyReloadSwap(oldBifrost, newBifrost)
 		}
 
 		slog.Log(ctx, log.LevelNotice, "bifrost is reloaded successfully", "isReloaded", isReloaded)
@@ -311,6 +302,19 @@ func shutdown(ctx context.Context, mode ShutdownMode) error {
 
 	slog.Log(ctx, log.LevelNotice, "bifrost is shutdown successfully", "pid", os.Getpid())
 	return nil
+}
+
+func applyReloadSwap(oldBifrost, newBifrost *Bifrost) {
+	_ = oldBifrost.Close()
+
+	// Update oldBifrost with new resources to prevent leak in next reload
+	// and to ensure GetBifrost() returns correct data.
+	// Tracer and metrics providers are not updated here as they are not re-created on reload.
+	oldBifrost.services = newBifrost.services
+	oldBifrost.resolver = newBifrost.resolver
+	oldBifrost.middlewares = newBifrost.middlewares
+	oldBifrost.upstreamManager = newBifrost.upstreamManager
+	oldBifrost.options = newBifrost.options
 }
 
 func fullURI(req *protocol.Request) string {

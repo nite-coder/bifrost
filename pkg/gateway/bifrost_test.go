@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
 
+	"github.com/nite-coder/bifrost/pkg/balancer/chash"
+	"github.com/nite-coder/bifrost/pkg/balancer/random"
 	"github.com/nite-coder/bifrost/pkg/balancer/roundrobin"
+	"github.com/nite-coder/bifrost/pkg/balancer/weighted"
 	"github.com/nite-coder/bifrost/pkg/config"
 	"github.com/nite-coder/bifrost/pkg/middleware/cors"
 )
@@ -25,6 +28,9 @@ import (
 func TestMain(m *testing.M) {
 	_ = cors.Init()
 	_ = roundrobin.Init()
+	_ = random.Init()
+	_ = weighted.Init()
+	_ = chash.Init()
 	m.Run()
 }
 
@@ -33,7 +39,22 @@ type TestOrder struct {
 	Price string `json:"price"`
 }
 
+func reserveLoopbackPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+	require.NoError(t, ln.Close())
+	return port
+}
+
 func TestBifrost(t *testing.T) {
+	httpPort := reserveLoopbackPort(t)
+	tlsPort := reserveLoopbackPort(t)
+	h2Port := reserveLoopbackPort(t)
+	backendPort := reserveLoopbackPort(t)
+
 	// setup upstream
 
 	options := config.NewOptions()
@@ -72,7 +93,7 @@ func TestBifrost(t *testing.T) {
 
 	// setup service
 	options.Services["orders"] = config.ServiceOptions{
-		URL: "http://backend:8000",
+		URL: "http://backend:" + backendPort,
 	}
 
 	// setup route
@@ -88,7 +109,7 @@ func TestBifrost(t *testing.T) {
 
 	// setup server
 	options.Servers["apiv1"] = config.ServerOptions{
-		Bind:        "localhost:8080",
+		Bind:        "localhost:" + httpPort,
 		ReusePort:   true,
 		TCPQuickAck: true,
 		TCPFastOpen: true,
@@ -106,7 +127,7 @@ func TestBifrost(t *testing.T) {
 	}
 
 	options.Servers["apiv1_tls"] = config.ServerOptions{
-		Bind: "localhost:8443",
+		Bind: "localhost:" + tlsPort,
 		TLS: config.TLSOptions{
 			CertPEM: "../../test/certs/localhost.crt",
 			KeyPEM:  "../../test/certs/localhost.key",
@@ -114,7 +135,7 @@ func TestBifrost(t *testing.T) {
 	}
 
 	options.Servers["apiv1_http2"] = config.ServerOptions{
-		Bind:  "localhost:8442",
+		Bind:  "localhost:" + h2Port,
 		HTTP2: true,
 		TLS: config.TLSOptions{
 			CertPEM: "../../test/certs/localhost.crt",
@@ -129,7 +150,7 @@ func TestBifrost(t *testing.T) {
 
 	// setup backend server (the server need to be started after bifrost due to data race hlog)
 	backendServ := server.New(
-		server.WithHostPorts("127.0.0.1:8000"),
+		server.WithHostPorts("127.0.0.1:"+backendPort),
 		server.WithExitWaitTime(1*time.Second),
 	)
 
@@ -147,17 +168,38 @@ func TestBifrost(t *testing.T) {
 
 	go backendServ.Spin()
 
-	assert.Eventually(t, func() bool {
-		ports := []string{"8080", "8443", "8442", "8000"}
-		for _, port := range ports {
-			conn, err := net.DialTimeout("tcp", "localhost:"+port, 100*time.Millisecond)
-			if err != nil {
-				return false
-			}
-			_ = conn.Close()
+	probeHTTPClient := &http.Client{
+		Timeout: 200 * time.Millisecond,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, /* #nosec G402 */
+		},
+	}
+	probeH2Client := &http.Client{
+		Timeout: 200 * time.Millisecond,
+		Transport: &http2.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, /* #nosec G402 */
+		},
+	}
+	t.Cleanup(func() {
+		probeHTTPClient.CloseIdleConnections()
+		probeH2Client.CloseIdleConnections()
+	})
+	probeOK := func(client *http.Client, url string) bool {
+		resp, probeErr := client.Get(url)
+		if probeErr != nil {
+			return false
 		}
-		return true
-	}, 10*time.Second, 200*time.Millisecond, "Servers failed to start")
+		_ = resp.Body.Close()
+		return resp.StatusCode > 0
+	}
+
+	require.Eventually(t, func() bool {
+		return probeOK(probeHTTPClient, "http://127.0.0.1:"+backendPort+"/spot/orders") &&
+			probeOK(probeHTTPClient, "http://localhost:"+httpPort+"/spot/orders") &&
+			probeOK(probeHTTPClient, "https://localhost:"+tlsPort+"/spot/orders") &&
+			probeOK(probeH2Client, "https://localhost:"+h2Port+"/spot/orders")
+	}, 10*time.Second, 50*time.Millisecond, "Servers failed to start")
 
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
@@ -174,23 +216,11 @@ func TestBifrost(t *testing.T) {
 		client = client.SetTLSClientConfig(&tls.Config{InsecureSkipVerify: true}) /* #nosec G402 */
 
 		urls := []string{
-			"http://localhost:8080/api/v1/orders",
-			"https://localhost:8443/api/v1/orders",
+			"http://localhost:" + httpPort + "/api/v1/orders",
+			"https://localhost:" + tlsPort + "/api/v1/orders",
 		}
 
 		for _, url := range urls {
-			if url == "https://localhost:8442/api/v1/orders" {
-				client.SetTransport(&http2.Transport{
-					AllowHTTP: true,
-					TLSClientConfig: &tls.Config{
-						InsecureSkipVerify: true, /* #nosec G402 */
-					},
-					DialTLS: func(network, addr string, _ *tls.Config) (net.Conn, error) {
-						return net.Dial(network, addr)
-					},
-				})
-			}
-
 			resp, err := client.R().
 				Get(url)
 
@@ -215,7 +245,7 @@ func TestBifrost(t *testing.T) {
 			},
 		}
 
-		resp, err := client.Get("https://localhost:8442/spot/orders")
+		resp, err := client.Get("https://localhost:" + h2Port + "/spot/orders")
 		require.NoError(t, err)
 		if resp != nil {
 			defer resp.Body.Close()
@@ -228,7 +258,7 @@ func TestBifrost(t *testing.T) {
 		client.SetTLSClientConfig(&tls.Config{InsecureSkipVerify: true}) /* #nosec G402 */
 
 		resp, err := client.R().
-			Get("http://localhost:8080/metrics")
+			Get("http://localhost:" + httpPort + "/metrics")
 
 		require.NoError(t, err)
 		assert.Equal(t, 200, resp.StatusCode())
@@ -264,10 +294,11 @@ func TestBifrost(t *testing.T) {
 }
 
 func TestBifrostShutdown(t *testing.T) {
+	port := reserveLoopbackPort(t)
 	options := config.NewOptions()
 
 	options.Servers["test"] = config.ServerOptions{
-		Bind: "localhost:8085",
+		Bind: "localhost:" + port,
 	}
 
 	options.Services["test"] = config.ServiceOptions{
@@ -282,14 +313,21 @@ func TestBifrostShutdown(t *testing.T) {
 	require.NoError(t, err)
 
 	go bifrost.Run()
-	assert.Eventually(t, func() bool {
-		conn, e := net.DialTimeout("tcp", "localhost:8085", 100*time.Millisecond)
-		if e == nil {
-			_ = conn.Close()
-			return true
+	client := &http.Client{
+		Timeout: 200 * time.Millisecond,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
+	require.Eventually(t, func() bool {
+		resp, probeErr := client.Get("http://localhost:" + port + "/")
+		if probeErr != nil {
+			return false
 		}
-		return false
-	}, 5*time.Second, 100*time.Millisecond, "Server failed to start")
+		_ = resp.Body.Close()
+		return resp.StatusCode > 0
+	}, 5*time.Second, 50*time.Millisecond, "Server failed to start")
+	client.CloseIdleConnections()
 
 	// Test Shutdown
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

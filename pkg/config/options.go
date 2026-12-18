@@ -344,9 +344,10 @@ type ActiveHealthOptions struct {
 	Path             string        `json:"path"              yaml:"path"`
 	Method           string        `json:"method"            yaml:"method"`
 	Interval         time.Duration `json:"interval"          yaml:"interval"`
+	Timeout          time.Duration `json:"timeout"           yaml:"timeout"`
 	Port             int           `json:"port"              yaml:"port"`
-	SuccessThreshold int           `json:"success_threshold" yaml:"success_threshold"`
-	FailureThreshold int           `json:"failure_threshold" yaml:"failure_threshold"`
+	SuccessThreshold *int          `json:"success_threshold" yaml:"success_threshold"`
+	FailureThreshold *int          `json:"failure_threshold" yaml:"failure_threshold"`
 }
 
 // HealthCheckOptions defines health check configuration.

@@ -564,6 +564,10 @@ func validateUpstreams(mainOptions Options, mode ValidationMode) error {
 			return newInvalidConfig(structure, upstreamOptions.Discovery.Type, msg)
 		}
 
+		if err := validateActiveHealthCheck(upstreamID, upstreamOptions.HealthCheck.Active); err != nil {
+			return err
+		}
+
 		for _, target := range upstreamOptions.Targets {
 			addr := extractAddr(target.Target)
 			if !strings.EqualFold("localhost", addr) && !strings.EqualFold("[::1]", addr) {
@@ -595,6 +599,64 @@ func validateUpstreams(mainOptions Options, mode ValidationMode) error {
 				}
 			}
 		}
+	}
+
+	return nil
+}
+
+func validateActiveHealthCheck(upstreamID string, active ActiveHealthOptions) error {
+	if active.Path == "" {
+		return nil
+	}
+
+	const maxPort = 65535
+
+	if !strings.HasPrefix(active.Path, "/") {
+		msg := "active health check path must start with '/' for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "path"}
+		return newInvalidConfig(structure, active.Path, msg)
+	}
+
+	if active.Method != "" && !router.IsValidHTTPMethod(strings.ToUpper(strings.TrimSpace(active.Method))) {
+		msg := "active health check method '" + active.Method + "' is not valid for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "method"}
+		return newInvalidConfig(structure, active.Method, msg)
+	}
+
+	if active.Port < 0 || active.Port > maxPort {
+		msg := "active health check port must be between 0 and 65535 for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "port"}
+		return newInvalidConfig(structure, active.Port, msg)
+	}
+
+	if active.Interval <= 0 {
+		msg := "active health check interval must be greater than 0 for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "interval"}
+		return newInvalidConfig(structure, active.Interval, msg)
+	}
+
+	if active.Timeout <= 0 {
+		msg := "active health check timeout must be greater than 0 for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "timeout"}
+		return newInvalidConfig(structure, active.Timeout, msg)
+	}
+
+	if active.Timeout >= active.Interval {
+		msg := "active health check timeout must be less than interval for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "timeout"}
+		return newInvalidConfig(structure, active.Timeout, msg)
+	}
+
+	if active.FailureThreshold != nil && *active.FailureThreshold < 1 {
+		msg := "active health check failure_threshold must be at least 1 for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "failure_threshold"}
+		return newInvalidConfig(structure, *active.FailureThreshold, msg)
+	}
+
+	if active.SuccessThreshold != nil && *active.SuccessThreshold < 1 {
+		msg := "active health check success_threshold must be at least 1 for upstream ID: " + upstreamID
+		structure := []string{"upstreams", upstreamID, "health_check", "active", "success_threshold"}
+		return newInvalidConfig(structure, *active.SuccessThreshold, msg)
 	}
 
 	return nil

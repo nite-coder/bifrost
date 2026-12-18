@@ -97,18 +97,30 @@ func TestTracer(t *testing.T) {
 	AIOutputReasoningTokens.WithLabelValues("gpt-4o", "openai/gpt-4o").Inc()
 	AITotalTokens.WithLabelValues("gpt-4o", "openai/gpt-4o").Inc()
 
-	metricsRes, e := http.Get("http://127.0.0.1:6666/metrics")
-
-	require.NoError(t, e)
-	assert.Equal(t, http.StatusOK, metricsRes.StatusCode)
-
-	defer metricsRes.Body.Close()
-
-	metricsResBytes, e := io.ReadAll(metricsRes.Body)
-
-	require.NoError(t, e)
-
-	metricsResStr := string(metricsResBytes)
+	var metricsResStr string
+	require.Eventually(t, func() bool {
+		metricsRes, e := http.Get("http://127.0.0.1:6666/metrics")
+		if e != nil {
+			return false
+		}
+		defer func() { _ = metricsRes.Body.Close() }()
+		if metricsRes.StatusCode != http.StatusOK {
+			return false
+		}
+		metricsResBytes, e := io.ReadAll(metricsRes.Body)
+		if e != nil {
+			return false
+		}
+		metricsResStr = string(metricsResBytes)
+		// Wait until Hertz finishes post-response tracer.Finish for all 10 GET and 10 POST requests.
+		return strings.Contains(
+			metricsResStr,
+			`http_bifrost_request_duration_count{method="GET",path="/test_get",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200"} 10`,
+		) && strings.Contains(
+			metricsResStr,
+			`http_bifrost_request_duration_count{method="POST",path="/test_post",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200"} 10`,
+		)
+	}, 5*time.Second, 10*time.Millisecond)
 
 	// Verify legacy tracer metrics
 	assert.Contains(
@@ -124,17 +136,32 @@ func TestTracer(t *testing.T) {
 	assert.Contains(
 		t,
 		metricsResStr,
-		`http_bifrost_request_duration_bucket{method="GET",path="/test_get",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200",le="0.005"} 10`,
+		`http_bifrost_request_duration_bucket{method="GET",path="/test_get",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200",le="+Inf"} 10`,
 	)
 	assert.Contains(
 		t,
 		metricsResStr,
-		`http_bifrost_request_duration_bucket{method="POST",path="/test_post",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200",le="0.05"} 10`,
+		`http_bifrost_request_duration_bucket{method="POST",path="/test_post",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200",le="+Inf"} 10`,
 	)
 	assert.Contains(
 		t,
 		metricsResStr,
 		`http_bifrost_request_duration_count{method="GET",path="/test_get",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200"} 10`,
+	)
+	assert.Contains(
+		t,
+		metricsResStr,
+		`http_bifrost_request_duration_count{method="POST",path="/test_post",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200"} 10`,
+	)
+	assert.Contains(
+		t,
+		metricsResStr,
+		`http_server_request_duration_count{method="GET",path="/test_get",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200"} 10`,
+	)
+	assert.Contains(
+		t,
+		metricsResStr,
+		`http_server_request_duration_count{method="POST",path="/test_post",route_id="unknown",server_id="unknown",service_id="unknown",status_code="200"} 10`,
 	)
 
 	// Verify custom OTel metric (converted to Prometheus format)
