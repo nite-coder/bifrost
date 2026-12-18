@@ -2,6 +2,8 @@ package weighted_test
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,5 +100,40 @@ func TestWeighted(t *testing.T) {
 		epOut, err := b.Select(context.Background(), nil)
 		require.NoError(t, err)
 		assert.Equal(t, "10.0.1.1:80", epOut.Address)
+	})
+
+	t.Run("concurrent availability toggle never spuriously returns ErrNotAvailable", func(t *testing.T) {
+		var failOpen atomic.Bool
+		ep1 := createTestEndpoint("10.0.1.1:80", 1000, 0, 0)
+		ep1.State.SetFailOpenFlag(&failOpen)
+		ep2 := createTestEndpoint("10.0.1.2:80", 1, 0, 0)
+		ep2.State.SetFailOpenFlag(&failOpen)
+		b, err := weighted.NewBalancer([]*target.Endpoint{ep1, ep2})
+		require.NoError(t, err)
+
+		var stop atomic.Bool
+		var toggleWG sync.WaitGroup
+		toggleWG.Go(func() {
+			for i := 0; !stop.Load(); i++ {
+				ep1.State.SetActiveHealthy(i%2 == 0)
+			}
+		})
+		defer func() {
+			stop.Store(true)
+			toggleWG.Wait()
+		}()
+
+		var selectWG sync.WaitGroup
+		for range 4 {
+			selectWG.Go(func() {
+				for range 200000 {
+					ep, selectErr := b.Select(context.Background(), nil)
+					if !assert.NoError(t, selectErr) || !assert.NotNil(t, ep) {
+						return
+					}
+				}
+			})
+		}
+		selectWG.Wait()
 	})
 }

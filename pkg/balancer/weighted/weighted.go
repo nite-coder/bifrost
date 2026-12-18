@@ -50,11 +50,15 @@ func (b *Balancer) Select(_ context.Context, _ *app.RequestContext) (*target.End
 		return nil, balancer.ErrNotAvailable
 	}
 
+	const stackEligibleCap = 16
+	var stackBuf [stackEligibleCap]*target.Endpoint
+	eligible := stackBuf[:0]
 	var available uint64
 	for _, ep := range b.endpoints {
 		if ep.State != nil && !ep.State.IsAvailable() {
 			continue
 		}
+		eligible = append(eligible, ep)
 		available += uint64(ep.Weight)
 	}
 	if available == 0 {
@@ -62,14 +66,11 @@ func (b *Balancer) Select(_ context.Context, _ *app.RequestContext) (*target.End
 	}
 
 	r := rand.Int63n(int64(available)) + 1 //nolint:gosec
-	for _, ep := range b.endpoints {
-		if ep.State != nil && !ep.State.IsAvailable() {
-			continue
-		}
+	for _, ep := range eligible {
 		r -= int64(ep.Weight)
 		if r <= 0 {
 			return ep, nil
 		}
 	}
-	return nil, balancer.ErrNotAvailable
+	return eligible[len(eligible)-1], nil
 }
