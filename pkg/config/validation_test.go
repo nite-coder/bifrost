@@ -842,11 +842,12 @@ func TestValidateUpstreams(t *testing.T) {
 
 func TestValidateUpstreams_ActiveHealthCheck(t *testing.T) {
 	const (
-		validInterval = time.Second
-		validTimeout  = 500 * time.Millisecond
-		twoThreshold  = 2
-		maxValidPort  = 65535
-		invalidPortHi = 70000
+		validInterval    = time.Second
+		validTimeout     = 500 * time.Millisecond
+		twoThreshold     = 2
+		maxValidPort     = 65535
+		invalidPort65536 = 65536
+		invalidPortHi    = 70000
 	)
 
 	tests := []struct {
@@ -983,6 +984,18 @@ func TestValidateUpstreams_ActiveHealthCheck(t *testing.T) {
 			active: ActiveHealthOptions{
 				Path:     "/readyz",
 				Port:     -1,
+				Interval: validInterval,
+				Timeout:  validTimeout,
+			},
+			wantErr:       true,
+			wantStructure: []string{"upstreams", "api", "health_check", "active", "port"},
+			wantSubstr:    "port",
+		},
+		{
+			name: "port 65536",
+			active: ActiveHealthOptions{
+				Path:     "/readyz",
+				Port:     invalidPort65536,
 				Interval: validInterval,
 				Timeout:  validTimeout,
 			},

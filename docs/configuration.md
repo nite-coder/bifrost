@@ -402,7 +402,7 @@ upstreams:
 | health_check.passive.fail_timeout      | `time.Duration`     | `0`           | Time window for tracking failure counts                                                  |
 | health_check.passive.max_fails         | `int32`             | `0`           | Maximum failure count; `0` - indicates no limit                                          |
 | health_check.active.path               | `string`            |               | HTTP request path for active health checks (must start with `/`); non-empty enables it   |
-| health_check.active.method             | `string`            | `GET`         | HTTP method used for active health check probes (must be a valid HTTP method if set)     |
+| health_check.active.method             | `string`            | `GET`         | HTTP method used for active health check probes (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, case-insensitive) |
 | health_check.active.interval           | `time.Duration`     |               | Probe interval; required and must be `> 0` when `active.path` is non-empty               |
 | health_check.active.timeout            | `time.Duration`     |               | Per-probe timeout; required and must satisfy `0 < timeout < interval` when enabled       |
 | health_check.active.port               | `int`               | `0`           | Override probe port (`0`–`65535`); `0` uses each endpoint's own port                     |

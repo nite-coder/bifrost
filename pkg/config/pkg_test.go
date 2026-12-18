@@ -341,6 +341,14 @@ func TestAndSkipResolverFunc(t *testing.T) {
 				wantField: "port",
 			},
 			{
+				name: "port 65536",
+				activeBlock: `        path: /readyz
+        port: 65536
+        interval: 1s
+        timeout: 500ms`,
+				wantField: "port",
+			},
+			{
 				name: "port above 65535",
 				activeBlock: `        path: /readyz
         port: 70000
