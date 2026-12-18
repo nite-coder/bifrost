@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/bytedance/sonic"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/nite-coder/bifrost/pkg/provider"
 	"github.com/nite-coder/bifrost/pkg/provider/file"
