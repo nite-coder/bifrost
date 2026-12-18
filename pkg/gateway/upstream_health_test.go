@@ -724,11 +724,11 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 
 		require.NoError(t, b1.Close())
 
-		// Old backend must stop receiving probes after b1.Close().
+		// Old backend must stop receiving periodic probes after b1.Close() (at most 1 already-sent canceled request may finish draining).
 		stoppedAt := oldSrv.probes.Load()
 		assert.Never(t, func() bool {
-			return oldSrv.probes.Load() > stoppedAt
-		}, 2*testCheckInterval, testEventuallyTick)
+			return oldSrv.probes.Load() > stoppedAt+1
+		}, 3*testCheckInterval, testEventuallyTick)
 
 		// New upstream checker runs and excludes the unhealthy target.
 		newUp, found := b2.upstreamManager.Get("api")
@@ -798,8 +798,8 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 
 		gen1StoppedAt := srv1.probes.Load()
 		assert.Never(t, func() bool {
-			return srv1.probes.Load() > gen1StoppedAt
-		}, 2*testCheckInterval, testEventuallyTick)
+			return srv1.probes.Load() > gen1StoppedAt+1
+		}, 3*testCheckInterval, testEventuallyTick)
 		require.Eventually(t, func() bool {
 			return srv2.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
@@ -811,8 +811,8 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 
 		gen2StoppedAt := srv2.probes.Load()
 		assert.Never(t, func() bool {
-			return srv2.probes.Load() > gen2StoppedAt
-		}, 2*testCheckInterval, testEventuallyTick)
+			return srv2.probes.Load() > gen2StoppedAt+1
+		}, 3*testCheckInterval, testEventuallyTick)
 		require.Eventually(t, func() bool {
 			return srv3.probes.Load() >= 2
 		}, testEventuallyWait, testEventuallyTick)
@@ -821,8 +821,8 @@ func TestUpstreamHealth_CloseAndReloadNoLeak(t *testing.T) {
 
 		gen3StoppedAt := srv3.probes.Load()
 		assert.Never(t, func() bool {
-			return srv3.probes.Load() > gen3StoppedAt
-		}, 2*testCheckInterval, testEventuallyTick)
+			return srv3.probes.Load() > gen3StoppedAt+1
+		}, 3*testCheckInterval, testEventuallyTick)
 	})
 }
 
