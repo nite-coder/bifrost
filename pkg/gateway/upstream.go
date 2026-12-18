@@ -37,7 +37,7 @@ type Upstream struct {
 	watchOnce     sync.Once
 	cancel        context.CancelFunc
 	health        *activeChecker
-	beforeRebuild func() // test seam
+	beforeStore   func() // test seam
 	afterRebuild  func() // test seam
 	isExclusive   atomic.Bool
 }
@@ -308,9 +308,6 @@ func (u *Upstream) refreshEndpoints(results []provider.DiscoveryResult) error {
 	if u.health != nil {
 		u.health.enterFailOpenIfAllUnhealthy(context.Background(), flat)
 	}
-	if u.beforeRebuild != nil {
-		u.beforeRebuild()
-	}
 	u.rebuildBalancer(flat)
 	if u.afterRebuild != nil {
 		u.afterRebuild()
@@ -340,6 +337,9 @@ func (u *Upstream) rebuildBalancer(endpoints []*target.Endpoint) {
 	if err != nil {
 		slog.Error("failed to create balancer", "upstream_id", u.options.ID, "error", err)
 		return
+	}
+	if u.beforeStore != nil {
+		u.beforeStore()
 	}
 	u.balancer.Store(b)
 }

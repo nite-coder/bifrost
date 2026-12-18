@@ -1425,7 +1425,7 @@ func TestUpstreamHealth_RefreshFailOpenWindow(t *testing.T) {
 
 		entered := make(chan struct{})
 		release := make(chan struct{})
-		u.beforeRebuild = func() {
+		u.beforeStore = func() {
 			close(entered)
 			<-release
 		}
@@ -1448,7 +1448,11 @@ func TestUpstreamHealth_RefreshFailOpenWindow(t *testing.T) {
 		}
 		close(release)
 		require.NoError(t, <-done)
-		assert.Zero(t, unavailable, "selections before rebuild must stay fail-open until healthy endpoint is published")
+		assert.Zero(
+			t,
+			unavailable,
+			"selections before balancer Store must stay fail-open until healthy endpoint is published",
+		)
 	})
 }
 
