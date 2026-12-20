@@ -3,15 +3,13 @@ package addprefix
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/valyala/bytebufferpool"
 
 	"github.com/nite-coder/bifrost/pkg/middleware"
 	"github.com/nite-coder/bifrost/pkg/variable"
 )
-
-const allocationFactor = 2
 
 // Config defines the configuration for the add_prefix middleware.
 type Config struct {
@@ -32,32 +30,27 @@ func Init() error {
 
 // Middleware is a middleware that adds a prefix to the request path.
 type Middleware struct {
-	prefixStr  string
-	directives []string
-	prefix     []byte
+	tmpl   *variable.Template
+	prefix []byte
 }
 
 // NewMiddleware creates a new AddPrefixMiddleware instance.
 func NewMiddleware(prefix string) *Middleware {
 	return &Middleware{
-		prefix:     []byte(prefix),
-		prefixStr:  prefix,
-		directives: variable.ParseDirectives(prefix),
+		prefix: []byte(prefix),
+		tmpl:   variable.ParseTemplate(prefix),
 	}
 }
 
 func (m *Middleware) ServeHTTP(ctx context.Context, c *app.RequestContext) {
-	if len(m.directives) > 0 {
-		replacements := make([]string, 0, len(m.directives)*allocationFactor)
-		for _, key := range m.directives {
-			val := variable.GetString(key, c)
-			replacements = append(replacements, key, val)
-		}
-		replacer := strings.NewReplacer(replacements...)
-		result := replacer.Replace(m.prefixStr)
-		c.Request.URI().SetPathBytes(append([]byte(result), c.Request.Path()...))
+	buf := bytebufferpool.Get()
+	if m.tmpl.HasDirectives() {
+		buf.B = m.tmpl.Append(buf.B, c)
 	} else {
-		c.Request.URI().SetPathBytes(append(m.prefix, c.Request.Path()...))
+		buf.B = append(buf.B, m.prefix...)
 	}
+	buf.B = append(buf.B, c.Request.Path()...)
+	c.Request.URI().SetPathBytes(buf.B)
+	bytebufferpool.Put(buf)
 	c.Next(ctx)
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/valyala/bytebufferpool"
 
 	"github.com/nite-coder/bifrost/pkg/middleware"
 	"github.com/nite-coder/bifrost/pkg/variable"
@@ -29,9 +30,8 @@ func Init() error {
 
 // Middleware is a middleware that replaces the request path.
 type Middleware struct {
-	newPathStr string
-	directives []string
-	newPath    []byte
+	tmpl    *variable.Template
+	newPath []byte
 }
 
 // NewMiddleware creates a new ReplacePathMiddleware instance.
@@ -40,24 +40,17 @@ func NewMiddleware(newPath string) *Middleware {
 		newPath = "/" + newPath
 	}
 	return &Middleware{
-		newPath:    []byte(newPath),
-		newPathStr: newPath,
-		directives: variable.ParseDirectives(newPath),
+		newPath: []byte(newPath),
+		tmpl:    variable.ParseTemplate(newPath),
 	}
 }
 
-const allocationFactor = 2
-
 func (m *Middleware) ServeHTTP(ctx context.Context, c *app.RequestContext) {
-	if len(m.directives) > 0 {
-		replacements := make([]string, 0, len(m.directives)*allocationFactor)
-		for _, key := range m.directives {
-			val := variable.GetString(key, c)
-			replacements = append(replacements, key, val)
-		}
-		replacer := strings.NewReplacer(replacements...)
-		result := replacer.Replace(m.newPathStr)
-		c.Request.URI().SetPath(result)
+	if m.tmpl.HasDirectives() {
+		buf := bytebufferpool.Get()
+		buf.B = m.tmpl.Append(buf.B, c)
+		c.Request.URI().SetPathBytes(buf.B)
+		bytebufferpool.Put(buf)
 	} else {
 		c.Request.URI().SetPathBytes(m.newPath)
 	}
