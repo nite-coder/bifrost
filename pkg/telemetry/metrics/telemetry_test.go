@@ -127,7 +127,7 @@ func TestTracer(t *testing.T) {
 		)
 	}, 5*time.Second, 10*time.Millisecond)
 
-	// Verify legacy tracer metrics
+	// Verify server tracer HTTP request and duration metrics
 	assert.Contains(
 		t,
 		metricsResStr,
@@ -230,18 +230,18 @@ func TestServerTracer_Equivalence(t *testing.T) {
 		wantFinished   bool
 	}{
 		{
-			name: "routed with standard labels and codes.OK",
+			name: "routed with distinct labels and codes.OK",
 			setup: func(c *app.RequestContext) {
 				c.Response.SetStatusCode(201)
 				c.Set(variable.RequestOrig, &variable.RequestOriginal{
-					ServerID: "apiv1",
+					ServerID: "server-beta",
 					Method:   "POST",
 					Path:     []byte("/orders/123"),
 				})
 				c.Set(variable.BifrostRoute, &variable.RequestRoute{
-					RouteID:   "create_order",
+					RouteID:   "route-alpha",
 					Route:     "/orders/{id}",
-					ServiceID: "spot",
+					ServiceID: "service-gamma",
 				})
 				c.Set(variable.GRPCStatusCode, codes.OK)
 			},
@@ -250,11 +250,11 @@ func TestServerTracer_Equivalence(t *testing.T) {
 				"path":             "/orders/{id}",
 				"status_code":      "201",
 				"grpc_status_code": "OK",
-				"server_id":        "apiv1",
-				"route_id":         "create_order",
-				"service_id":       "spot",
+				"server_id":        "server-beta",
+				"route_id":         "route-alpha",
+				"service_id":       "service-gamma",
 			},
-			wantSizeServer: "apiv1",
+			wantSizeServer: "server-beta",
 			wantFinished:   true,
 		},
 		{
@@ -344,6 +344,22 @@ func TestServerTracer_Equivalence(t *testing.T) {
 			reqLabels := gatherMetricLabels(t, reg, "bench_reqs_total")
 			require.Len(t, reqLabels, 1)
 			assert.Equal(t, tt.wantReqLabels, reqLabels[0])
+
+			wantDurLabels := map[string]string{
+				"method":      tt.wantReqLabels["method"],
+				"path":        tt.wantReqLabels["path"],
+				"status_code": tt.wantReqLabels["status_code"],
+				"server_id":   tt.wantReqLabels["server_id"],
+				"route_id":    tt.wantReqLabels["route_id"],
+				"service_id":  tt.wantReqLabels["service_id"],
+			}
+			reqDurLabels := gatherMetricLabels(t, reg, "bench_req_dur")
+			require.Len(t, reqDurLabels, 1)
+			assert.Equal(t, wantDurLabels, reqDurLabels[0])
+
+			bifrostDurLabels := gatherMetricLabels(t, reg, "bench_bifrost_dur")
+			require.Len(t, bifrostDurLabels, 1)
+			assert.Equal(t, wantDurLabels, bifrostDurLabels[0])
 
 			sizeLabels := gatherMetricLabels(t, reg, "bench_req_body_size_total")
 			require.Len(t, sizeLabels, 1)

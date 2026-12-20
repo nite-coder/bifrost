@@ -37,12 +37,23 @@ func TestEscape(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			actual := escape(tt.input, tt.escapeType)
+			actual := string(appendEscaped(nil, []byte(tt.input), tt.escapeType))
 			if actual != tt.expected {
-				t.Errorf("escape(%q, %s) = %s, want %s", tt.input, tt.escapeType, actual, tt.expected)
+				t.Errorf("appendEscaped(%q, %s) = %s, want %s", tt.input, tt.escapeType, actual, tt.expected)
 			}
 		})
 	}
+}
+
+func TestAppendEscapeJSON_ControlBytes(t *testing.T) {
+	input := make([]byte, 0, 0x20)
+	for b := range 0x20 {
+		input = append(input, byte(b))
+	}
+	const want = `\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000B\f\r\u000E\u000F` +
+		`\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F`
+	got := string(appendEscapeJSON(nil, input))
+	assert.Equal(t, want, got)
 }
 
 func escapeJSONSonic(comp string) string {
@@ -79,8 +90,9 @@ func BenchmarkEscapeJSON(b *testing.B) {
 		})
 
 		b.Run("Custom_"+tc.name, func(b *testing.B) {
+			in := []byte(tc.input)
 			for range b.N {
-				escapeJSON(tc.input)
+				_ = appendEscapeJSON(nil, in)
 			}
 		})
 	}
@@ -239,6 +251,34 @@ func TestTracer_Equivalence(t *testing.T) {
 				return newReqCtx("", "", 200, errors.New("client disconnected"), true)
 			},
 			want: "st=499\n",
+		},
+		{
+			name: "other error keeps original status 200",
+			opts: config.AccessLogOptions{
+				Template: "st=$http.response.status_code",
+			},
+			ctx: func() *app.RequestContext {
+				return newReqCtx("", "", 200, errors.New("upstream timeout"), true)
+			},
+			want: "st=200\n",
+		},
+		{
+			name: "wrong type RequestOrig renders HTTPRequestPath empty",
+			opts: config.AccessLogOptions{
+				Template: "[$http.request.path]",
+			},
+			ctx: func() *app.RequestContext {
+				c := app.NewContext(0)
+				c.Request.SetRequestURI("/p/q?z=1")
+				c.Set(variable.RequestOrig, "not-a-struct")
+				ti := traceinfo.NewTraceInfo()
+				ti.Stats().SetLevel(stats.LevelBase)
+				ti.Stats().Record(stats.HTTPStart, stats.StatusInfo, "")
+				ti.Stats().Record(stats.HTTPFinish, stats.StatusInfo, "")
+				c.SetTraceInfo(ti)
+				return c
+			},
+			want: "[]\n",
 		},
 		{
 			name: "no HTTPStart event writes nothing",

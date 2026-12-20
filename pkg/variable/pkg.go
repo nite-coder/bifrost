@@ -163,10 +163,14 @@ func AppendString(dst []byte, key string, c *app.RequestContext) []byte {
 		}
 		return dst
 	case HTTPRequestPath:
-		if info, ok := getRequestOrig(c); ok {
+		val, found := c.Get(RequestOrig)
+		if !found {
+			return append(dst, c.Request.Path()...)
+		}
+		if info, ok := val.(*RequestOriginal); ok {
 			return append(dst, info.Path...)
 		}
-		return append(dst, c.Request.Path()...)
+		return dst
 	case HTTPRequestURI:
 		if info, ok := getRequestOrig(c); ok {
 			return appendHTTPRequestURI(dst, info)

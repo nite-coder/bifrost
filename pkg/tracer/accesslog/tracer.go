@@ -25,7 +25,6 @@ const (
 	maxPrintableChar          = 126
 	decimalBase               = 10
 	hexBase                   = 16
-	escapeAllocFactor         = 2
 )
 
 // Tracer is used to record access logs.
@@ -115,20 +114,6 @@ func (t *Tracer) Close() error {
 	return err
 }
 
-func escape(s string, escapeType config.EscapeType) string {
-	if len(s) == 0 {
-		return s
-	}
-	switch escapeType {
-	case config.DefaultEscape:
-		return string(appendEscapeString(nil, []byte(s)))
-	case config.JSONEscape:
-		return escapeJSON(s)
-	default:
-		return s
-	}
-}
-
 func appendEscaped(dst, s []byte, escapeType config.EscapeType) []byte {
 	if len(s) == 0 {
 		return dst
@@ -159,15 +144,6 @@ func appendEscapeString(dst, s []byte) []byte {
 
 // For json escaping, all characters not allowed in JSON strings will be escaped: characters “"” and “\” are escaped as “\"” and “\\”,
 // characters with values less than 32 are escaped as “\n”, “\r”, “\t”, “\b”, “\f”, or “\u00XX”.
-func escapeJSON(comp string) string {
-	for i := range len(comp) {
-		if needsEscape(comp[i]) {
-			return string(appendEscapeJSON(make([]byte, 0, len(comp)*escapeAllocFactor), []byte(comp)))
-		}
-	}
-	return comp
-}
-
 func appendEscapeJSON(dst, s []byte) []byte {
 	start := 0
 	for i := range s {

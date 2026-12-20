@@ -277,3 +277,35 @@ func TestRateLimit_KeyEquivalence(t *testing.T) {
 		})
 	}
 }
+
+type keyRecorderLimiter struct {
+	keys []string
+}
+
+func (r *keyRecorderLimiter) Allow(_ context.Context, key string) *AllowResult {
+	r.keys = append(r.keys, key)
+	res := GetAllowResult()
+	res.Allow = true
+	return res
+}
+
+func TestRateLimit_KeyNotAliasedByPool(t *testing.T) {
+	rec := &keyRecorderLimiter{}
+	m := &RateLimitingMiddleware{
+		options: &Options{LimitBy: "$http.request.path"},
+		limiter: rec,
+		tmpl:    variable.ParseTemplate("$http.request.path"),
+	}
+	mk := func(p string) *app.RequestContext {
+		c := app.NewContext(0)
+		c.Request.SetRequestURI(p)
+		return c
+	}
+
+	m.ServeHTTP(context.Background(), mk("/aaaaaaaaaa"))
+	for range 200 {
+		m.ServeHTTP(context.Background(), mk("/bbbbbbbbbb"))
+	}
+	require.NotEmpty(t, rec.keys)
+	assert.Equal(t, "/aaaaaaaaaa", rec.keys[0])
+}

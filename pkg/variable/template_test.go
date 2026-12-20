@@ -267,6 +267,12 @@ func TestAppendString_EqualsGetString(t *testing.T) {
 		{name: "populated", ctx: populatedCtx},
 		{name: "empty", ctx: emptyCtx},
 		{name: "no_query", ctx: noQueryCtx},
+		{name: "wrong_type_request_orig", ctx: func() *app.RequestContext {
+			c := app.NewContext(0)
+			c.Request.SetRequestURI("/fallback/path?z=1")
+			c.Set(RequestOrig, "not-a-struct")
+			return c
+		}},
 		{name: "nil", ctx: func() *app.RequestContext { return nil }},
 	}
 
@@ -307,4 +313,57 @@ func TestAppendString_EqualsGetString(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpstreamDuration_Literal(t *testing.T) {
+	tests := []struct {
+		name string
+		dur  time.Duration
+		want string
+	}{
+		{name: "zero", dur: 0, want: "0"},
+		{name: "sub-millisecond", dur: 1500 * time.Microsecond, want: "0.0015"},
+		{name: "microsecond precision", dur: 1234567 * time.Microsecond, want: "1.234567"},
+		{name: "whole seconds", dur: 2 * time.Second, want: "2"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := app.NewContext(0)
+			c.Set(UpstreamDuration, tt.dur)
+			assert.Equal(t, tt.want, GetString(UpstreamDuration, c))
+			assert.Equal(t, tt.want, string(AppendString(nil, UpstreamDuration, c)))
+		})
+	}
+}
+
+func TestRequestDirectives_NotAliasedByPool(t *testing.T) {
+	makeCtx := func(path string) *app.RequestContext {
+		c := app.NewContext(0)
+		c.Request.SetMethod("GET")
+		c.Request.SetRequestURI(path)
+		c.Request.Header.SetProtocol("HTTP/1.1")
+		c.Set(RequestOrig, &RequestOriginal{
+			Method:   "GET",
+			Protocol: "HTTP/1.1",
+			Path:     []byte(path),
+		})
+		return c
+	}
+
+	t.Run("HTTPRequest", func(t *testing.T) {
+		first := GetString(HTTPRequest, makeCtx("/aaaa"))
+		for range 200 {
+			_ = GetString(HTTPRequest, makeCtx("/bbbb"))
+		}
+		assert.Equal(t, "GET /aaaa HTTP/1.1", first)
+	})
+
+	t.Run("HTTPRequestURI", func(t *testing.T) {
+		first := GetString(HTTPRequestURI, makeCtx("/aaaa?q=1"))
+		for range 200 {
+			_ = GetString(HTTPRequestURI, makeCtx("/bbbb?q=1"))
+		}
+		assert.Equal(t, "/aaaa?q=1", first)
+	})
 }

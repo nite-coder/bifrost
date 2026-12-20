@@ -121,3 +121,18 @@ func TestSetVars_Equivalence(t *testing.T) {
 		})
 	}
 }
+
+func TestSetVars_ValueNotAliasedByPool(t *testing.T) {
+	m := NewMiddleware([]*Options{{Key: "k", Value: "$http.request.path/suffix"}})
+	c1 := app.NewContext(0)
+	c1.Request.SetRequestURI("/aaaa")
+	m.ServeHTTP(context.Background(), c1)
+	first := c1.GetString("k")
+
+	for range 200 {
+		c2 := app.NewContext(0)
+		c2.Request.SetRequestURI("/bbbb")
+		m.ServeHTTP(context.Background(), c2)
+	}
+	assert.Equal(t, "/aaaa/suffix", first)
+}
