@@ -11,6 +11,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/hertz/pkg/app/client"
+	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -235,6 +236,48 @@ func TestOpenAIChatAdapter_StreamChat_Success(t *testing.T) {
 
 	expectedBody := chunks[0] + "\n\n" + chunks[1] + "\n\n" + chunks[2] + "\n\n"
 	assert.Equal(t, expectedBody, buf.String())
+}
+
+func TestOpenAIChatAdapter_StreamChat_NonStreamOwnsBody(t *testing.T) {
+	want := bytes.Repeat([]byte{'A'}, 1024)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(want)
+	}))
+	defer ts.Close()
+
+	// Without WithResponseBodyStream(true), StreamChat takes the non-streaming branch.
+	httpClient, err := client.NewClient()
+	require.NoError(t, err)
+
+	adapter := NewOpenAIChatAdapter(LLMAdapterOptions{
+		HTTPClient: httpClient,
+		APIKey:     "test-key",
+		BaseURL:    ts.URL,
+	})
+
+	stream, err := adapter.StreamChat(context.Background(), &ChatRequest{Model: "gpt-4o", Stream: true})
+	require.NoError(t, err)
+	defer stream.Close()
+
+	// Reuse buffers from Hertz's responseBodyPool before the caller reads the stream.
+	overwrite := bytes.Repeat([]byte{'B'}, len(want))
+	reused := make([]*protocol.Response, 0, 16)
+	for range 16 {
+		r := protocol.AcquireResponse()
+		r.SetBody(overwrite)
+		reused = append(reused, r)
+	}
+	t.Cleanup(func() {
+		for _, r := range reused {
+			protocol.ReleaseResponse(r)
+		}
+	})
+
+	got, err := io.ReadAll(stream)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestOpenAIChatAdapter_UnsupportedResponses(t *testing.T) {

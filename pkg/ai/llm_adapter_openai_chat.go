@@ -153,7 +153,8 @@ func (a *OpenAIChatAdapter) StreamChat(ctx context.Context, chatReq *ChatRequest
 		}, nil
 	}
 
-	bodyBytes := resp.Body()
+	// Clone before Reset returns the response body buffer to Hertz's pool.
+	bodyBytes := bytes.Clone(resp.Body())
 	req.Reset()
 	resp.Reset()
 	return io.NopCloser(bytes.NewReader(bodyBytes)), nil
