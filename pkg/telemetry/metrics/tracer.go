@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/tracer/stats"
 	"github.com/nite-coder/blackbear/pkg/cast"
 	prom "github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc/codes"
 
 	"github.com/nite-coder/bifrost/pkg/variable"
 )
@@ -23,57 +24,98 @@ const (
 	labelStatusCode     = "status_code"
 	labelGRPCStatusCode = "grpc_status_code"
 	unknownLabelValue   = "unknown"
+	maxCachedStatusCode = 600
 )
 
-// genCommonLabels creates base label values for HTTP requests.
-func genCommonLabels(c *app.RequestContext) prom.Labels {
-	labels := make(prom.Labels)
+var statusCodeStrings [maxCachedStatusCode]string
 
-	serverID := variable.GetString(variable.ServerID, c)
-	routeID := variable.GetString(variable.RouteID, c)
-	serviceID := variable.GetString(variable.ServiceID, c)
-
-	labels[labelServerID] = stableLabelValue(serverID)
-	labels[labelRouteID] = stableLabelValue(routeID)
-	labels[labelServiceID] = stableLabelValue(serviceID)
-	labels[labelStatusCode] = stableLabelValue(strconv.Itoa(c.Response.Header.StatusCode()))
-
-	method := variable.GetString(variable.HTTPRequestMethod, c)
-	if method == "" {
-		labels[labelMethod] = bytesLabelValue(c.Method())
-	} else {
-		labels[labelMethod] = stableLabelValue(method)
+func init() {
+	for i := range statusCodeStrings {
+		statusCodeStrings[i] = strconv.Itoa(i)
 	}
-
-	path := variable.GetString(variable.HTTPRoute, c)
-	if path == "" {
-		path = variable.GetString(variable.HTTPRequestPath, c)
-		if path == "" {
-			labels[labelPath] = bytesLabelValue(c.Request.Path())
-		} else {
-			labels[labelPath] = stableLabelValue(path)
-		}
-	} else {
-		labels[labelPath] = stableLabelValue(path)
-	}
-
-	return labels
 }
 
-// genCounterLabels creates label values for request counters, including gRPC status.
-func genCounterLabels(c *app.RequestContext) prom.Labels {
-	labels := genCommonLabels(c)
+func formatStatusCode(code int) string {
+	if code >= 0 && code < len(statusCodeStrings) {
+		return statusCodeStrings[code]
+	}
+	return strconv.Itoa(code)
+}
 
-	grpcStatusCode := ""
-	val, found := variable.Get(variable.GRPCStatusCode, c)
+type requestLabels struct {
+	rawServerID    string
+	serverID       string
+	routeID        string
+	serviceID      string
+	method         string
+	path           string
+	statusCode     string
+	grpcStatusCode string
+}
 
-	if found {
-		grpcStatusCode, _ = cast.ToString(val)
-		grpcStatusCode = strings.Clone(grpcStatusCode)
+// readRequestLabels reads all metric label values once per request without
+// building a prom.Labels map. Values that may alias Hertz request buffers are
+// copied into owned strings; immutable config/const strings are reused as-is.
+func readRequestLabels(c *app.RequestContext) requestLabels {
+	var out requestLabels
+
+	var orig *variable.RequestOriginal
+	if val, found := c.Get(variable.RequestOrig); found {
+		orig, _ = val.(*variable.RequestOriginal)
+	}
+	if orig != nil {
+		out.rawServerID = orig.ServerID
+		out.method = orig.Method
+	}
+	out.serverID = defaultValIfEmpty(out.rawServerID, unknownLabelValue)
+
+	var route *variable.RequestRoute
+	if val, found := c.Get(variable.BifrostRoute); found {
+		route, _ = val.(*variable.RequestRoute)
+	}
+	if route != nil {
+		out.routeID = defaultValIfEmpty(route.RouteID, unknownLabelValue)
+		if variable.IsDirective(route.ServiceID) {
+			out.serviceID = defaultValIfEmpty(strings.Clone(variable.GetString(route.ServiceID, c)), unknownLabelValue)
+		} else {
+			out.serviceID = defaultValIfEmpty(route.ServiceID, unknownLabelValue)
+		}
+		out.path = route.Route
+	} else {
+		out.routeID = unknownLabelValue
+		out.serviceID = unknownLabelValue
 	}
 
-	labels[labelGRPCStatusCode] = grpcStatusCode
-	return labels
+	if out.method == "" {
+		if m := c.Method(); len(m) == 0 {
+			out.method = unknownLabelValue
+		} else {
+			out.method = variable.MethodToString(m)
+		}
+	}
+
+	if out.path == "" {
+		if orig != nil && len(orig.Path) > 0 {
+			out.path = string(orig.Path)
+		} else if p := c.Request.Path(); len(p) > 0 {
+			out.path = string(p)
+		} else {
+			out.path = unknownLabelValue
+		}
+	}
+
+	out.statusCode = formatStatusCode(c.Response.Header.StatusCode())
+
+	if val, found := c.Get(variable.GRPCStatusCode); found {
+		if code, ok := val.(codes.Code); ok {
+			out.grpcStatusCode = code.String()
+		} else {
+			s, _ := cast.ToString(val)
+			out.grpcStatusCode = strings.Clone(s)
+		}
+	}
+
+	return out
 }
 
 type serverTracer struct {
@@ -98,7 +140,6 @@ func (s *serverTracer) Finish(_ context.Context, c *app.RequestContext) {
 	}
 
 	info := c.GetTraceInfo().Stats()
-	serverID := variable.GetString(variable.ServerID, c)
 
 	httpStart := info.GetEvent(stats.HTTPStart)
 	httpFinish := info.GetEvent(stats.HTTPFinish)
@@ -108,22 +149,50 @@ func (s *serverTracer) Finish(_ context.Context, c *app.RequestContext) {
 
 	s.httpServerActiveRequests.Dec()
 
+	labels := readRequestLabels(c)
+
 	reqDuration := httpFinish.Time().Sub(httpStart.Time())
-	_ = counterAdd(s.httpServerRequests, 1, genCounterLabels(c))
-	_ = histogramObserve(s.httpServerRequestDuration, reqDuration, genCommonLabels(c))
+	_ = counterAddLabels(
+		s.httpServerRequests,
+		1,
+		labels.method,
+		labels.path,
+		labels.statusCode,
+		labels.grpcStatusCode,
+		labels.serverID,
+		labels.routeID,
+		labels.serviceID,
+	)
+	_ = histogramObserveLabels(
+		s.httpServerRequestDuration,
+		reqDuration,
+		labels.method,
+		labels.path,
+		labels.statusCode,
+		labels.serverID,
+		labels.routeID,
+		labels.serviceID,
+	)
 
 	upstreamDuration := c.GetDuration(variable.UpstreamDuration)
 
 	bifrostDuration := reqDuration - upstreamDuration
-	_ = histogramObserve(s.httpBifrostRequestDuration, bifrostDuration, genCommonLabels(c))
+	_ = histogramObserveLabels(
+		s.httpBifrostRequestDuration,
+		bifrostDuration,
+		labels.method,
+		labels.path,
+		labels.statusCode,
+		labels.serverID,
+		labels.routeID,
+		labels.serviceID,
+	)
 
-	serverLabel := make(prom.Labels)
-	serverLabel[labelServerID] = serverID
 	requestSize := info.RecvSize()
 	responseSize := info.SendSize()
 
-	_ = counterAdd(s.httpServerRequestBodySize, requestSize, serverLabel)
-	_ = counterAdd(s.httpServerResponseBodySize, responseSize, serverLabel)
+	_ = counterAddLabels(s.httpServerRequestBodySize, requestSize, labels.rawServerID)
+	_ = counterAddLabels(s.httpServerResponseBodySize, responseSize, labels.rawServerID)
 }
 
 // NewTracer provides tracer for server access, addr and path is the scrape_configs for prometheus server.
@@ -217,15 +286,4 @@ func defaultValIfEmpty(val, def string) string {
 		return def
 	}
 	return val
-}
-
-func stableLabelValue(val string) string {
-	return strings.Clone(defaultValIfEmpty(val, unknownLabelValue))
-}
-
-func bytesLabelValue(val []byte) string {
-	if len(val) == 0 {
-		return unknownLabelValue
-	}
-	return string(val)
 }

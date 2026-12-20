@@ -6,9 +6,9 @@ import (
 	prom "github.com/prometheus/client_golang/prometheus"
 )
 
-// counterAdd wraps Add of prom.Counter.
-func counterAdd(counterVec *prom.CounterVec, value int, labels prom.Labels) error {
-	counter, err := counterVec.GetMetricWith(labels)
+// counterAddLabels wraps Add of prom.Counter using positional label values.
+func counterAddLabels(counterVec *prom.CounterVec, value int, lvs ...string) error {
+	counter, err := counterVec.GetMetricWithLabelValues(lvs...)
 	if err != nil {
 		return err
 	}
@@ -16,12 +16,12 @@ func counterAdd(counterVec *prom.CounterVec, value int, labels prom.Labels) erro
 	return nil
 }
 
-// histogramObserve wraps Observe of prom.Observer.
-func histogramObserve(histogramVec *prom.HistogramVec, value time.Duration, labels prom.Labels) error {
-	histogram, err := histogramVec.GetMetricWith(labels)
+// histogramObserveLabels wraps Observe of prom.Observer using positional label values.
+func histogramObserveLabels(histogramVec *prom.HistogramVec, value time.Duration, lvs ...string) error {
+	histogram, err := histogramVec.GetMetricWithLabelValues(lvs...)
 	if err != nil {
 		return err
 	}
-	histogram.Observe(float64(value.Seconds()))
+	histogram.Observe(value.Seconds())
 	return nil
 }
