@@ -193,7 +193,6 @@ func TestReverseProxy(t *testing.T) {
 }
 
 func TestReverseProxyStripHeadersPresentInConnection(t *testing.T) {
-	hopHeaders = append(hopHeaders, fakeHopHeader)
 	const backendResponse = "I am the backend"
 
 	// someConnHeader is some arbitrary header to be declared as a hop-by-hop header
