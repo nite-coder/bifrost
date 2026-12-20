@@ -28,6 +28,6 @@ func TestJoinURLPath_OwnsResult(t *testing.T) {
 	for range 100 {
 		first := JoinURLPath(req1, target)
 		_ = JoinURLPath(req2, target)
-		assert.Equal(t, wantFirst, string(first))
+		assert.Equal(t, wantFirst, first)
 	}
 }

@@ -286,11 +286,11 @@ func TestJSONPath(t *testing.T) {
 
 func TestJSONPath_OwnsResult(t *testing.T) {
 	tests := []struct {
-		name     string
-		key      string
-		body     string
-		want     string
-		isResp   bool
+		name   string
+		key    string
+		body   string
+		want   string
+		isResp bool
 	}{
 		{
 			name: "request string field",
