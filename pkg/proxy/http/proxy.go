@@ -274,8 +274,8 @@ func (p *Proxy) ServeHTTP(ctx context.Context, c *app.RequestContext) {
 			spanOptions := []trace.SpanStartOption{
 				trace.WithSpanKind(trace.SpanKindClient),
 			}
-			reqMethod := cast.B2S(outReq.Method())
-			urlFull := cast.B2S(outReq.URI().FullURI())
+			reqMethod := string(outReq.Method())
+			urlFull := string(outReq.URI().FullURI())
 			ctx, span = tracer.Start(ctx, reqMethod+" "+p.options.ServiceID, spanOptions...)
 			tracing.InjectHTTPHeader(ctx, &outReq.Header)
 			defer func() {

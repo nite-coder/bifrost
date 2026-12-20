@@ -21,6 +21,10 @@ import (
 	"github.com/hertz-contrib/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.27.0"
 
 	"github.com/nite-coder/bifrost/pkg/config"
 	"github.com/nite-coder/bifrost/pkg/target"
@@ -751,4 +755,66 @@ func TestReverseProxyConcurrentURI(t *testing.T) {
 	for m := range mismatchCh {
 		t.Errorf("upstream URI mismatch: got %q, want %q", m.got, m.want)
 	}
+}
+
+func TestProxy_SpanAttributesOwnMemory(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	prevTP := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		_ = tp.Shutdown(context.Background())
+	})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	proxy, err := New(Options{
+		Target:           upstream.URL,
+		ServiceID:        "test-svc",
+		Protocol:         config.ProtocolHTTP,
+		IsTracingEnabled: true,
+		Endpoint: &target.Endpoint{
+			Address: upstream.Listener.Addr().String(),
+			Weight:  1,
+			State:   target.NewState(0, 0),
+		},
+	}, nil)
+	require.NoError(t, err)
+	defer func() {
+		_ = proxy.Close()
+	}()
+
+	const (
+		firstPath  = "/api/v1/market/index-price?symbol=HYPE_USDT"
+		secondPath = "/api/v1/trade/orders-pend?symbol=USDC_USDT_"
+	)
+	wantURL := upstream.URL + firstPath
+
+	c := app.NewContext(0)
+	c.Request.SetMethod(http.MethodGet)
+	c.Request.SetRequestURI("http://example.com" + firstPath)
+
+	proxy.ServeHTTP(context.Background(), c)
+	require.Equal(t, http.StatusOK, c.Response.StatusCode())
+
+	// Simulate Hertz returning the RequestContext to its pool and reusing it.
+	c.Reset()
+	c.Request.SetMethod(http.MethodPut)
+	c.Request.SetRequestURI(upstream.URL + secondPath)
+	_ = c.Request.URI().FullURI()
+
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+
+	attrs := make(map[string]string, len(spans[0].Attributes))
+	for _, attr := range spans[0].Attributes {
+		attrs[string(attr.Key)] = attr.Value.AsString()
+	}
+
+	assert.Equal(t, http.MethodGet, attrs[string(semconv.HTTPRequestMethodKey)])
+	assert.Equal(t, wantURL, attrs[string(semconv.URLFullKey)])
 }
