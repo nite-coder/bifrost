@@ -240,6 +240,7 @@ func TestOpenAIChatAdapter_StreamChat_Success(t *testing.T) {
 
 func TestOpenAIChatAdapter_StreamChat_NonStreamOwnsBody(t *testing.T) {
 	want := bytes.Repeat([]byte{'A'}, 1024)
+	overwrite := bytes.Repeat([]byte{'B'}, len(want))
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -257,27 +258,27 @@ func TestOpenAIChatAdapter_StreamChat_NonStreamOwnsBody(t *testing.T) {
 		BaseURL:    ts.URL,
 	})
 
-	stream, err := adapter.StreamChat(context.Background(), &ChatRequest{Model: "gpt-4o", Stream: true})
-	require.NoError(t, err)
-	defer stream.Close()
+	// Repeat because sync.Pool randomly drops entries under -race.
+	for range 32 {
+		stream, callErr := adapter.StreamChat(context.Background(), &ChatRequest{Model: "gpt-4o", Stream: true})
+		require.NoError(t, callErr)
 
-	// Reuse buffers from Hertz's responseBodyPool before the caller reads the stream.
-	overwrite := bytes.Repeat([]byte{'B'}, len(want))
-	reused := make([]*protocol.Response, 0, 16)
-	for range 16 {
-		r := protocol.AcquireResponse()
-		r.SetBody(overwrite)
-		reused = append(reused, r)
-	}
-	t.Cleanup(func() {
+		// Reuse buffers from Hertz's responseBodyPool before the caller reads the stream.
+		reused := make([]*protocol.Response, 0, 16)
+		for range 16 {
+			r := protocol.AcquireResponse()
+			r.SetBody(overwrite)
+			reused = append(reused, r)
+		}
+
+		got, readErr := io.ReadAll(stream)
+		_ = stream.Close()
 		for _, r := range reused {
 			protocol.ReleaseResponse(r)
 		}
-	})
-
-	got, err := io.ReadAll(stream)
-	require.NoError(t, err)
-	assert.Equal(t, want, got)
+		require.NoError(t, readErr)
+		require.Equal(t, want, got)
+	}
 }
 
 func TestOpenAIChatAdapter_UnsupportedResponses(t *testing.T) {
