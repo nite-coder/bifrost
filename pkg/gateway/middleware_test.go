@@ -138,3 +138,39 @@ func TestFirstRouteMiddleware(t *testing.T) {
 	assert.True(t, exists)
 	assert.Equal(t, routeOpts, storedRoute)
 }
+
+func TestInitMiddleware_RequestOriginalIsolation(t *testing.T) {
+	ctx := context.Background()
+	hzCtx := app.NewContext(0)
+	hzCtx.Request.SetMethod("POST")
+	hzCtx.Request.SetRequestURI("https://api.example.com/v1/orders?symbol=BTCUSDT")
+	hzCtx.Request.Header.SetProtocol("HTTP/1.1")
+	hzCtx.Request.Header.SetHost("api.example.com")
+
+	m := newInitMiddleware("apiv1", log.FromContext(ctx))
+	hzCtx.SetHandlers([]app.HandlerFunc{func(_ context.Context, c *app.RequestContext) {
+		// Mutate the request as downstream middleware may do before tracer.Finish runs.
+		c.Request.SetRequestURI("http://other.local/mutated?x=1")
+		c.Request.Header.SetHost("other.local")
+	}})
+	m.ServeHTTP(ctx, hzCtx)
+
+	val, exists := hzCtx.Get(variable.RequestOrig)
+	require.True(t, exists)
+	orig, ok := val.(*variable.RequestOriginal)
+	require.True(t, ok)
+
+	assert.Equal(t, "apiv1", orig.ServerID)
+	assert.Equal(t, "POST", orig.Method)
+	assert.Equal(t, "HTTP/1.1", orig.Protocol)
+	assert.Equal(t, "https", string(orig.Scheme))
+	assert.Equal(t, "api.example.com", string(orig.Host))
+	assert.Equal(t, "/v1/orders", string(orig.Path))
+	assert.Equal(t, "symbol=BTCUSDT", string(orig.Query))
+
+	// Slices are capped to their own length so appending cannot overwrite adjacent fields.
+	assert.Equal(t, len(orig.Host), cap(orig.Host))
+	assert.Equal(t, len(orig.Path), cap(orig.Path))
+	assert.Equal(t, len(orig.Scheme), cap(orig.Scheme))
+	assert.Equal(t, len(orig.Query), cap(orig.Query))
+}

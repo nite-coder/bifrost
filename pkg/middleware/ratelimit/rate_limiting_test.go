@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nite-coder/bifrost/pkg/middleware"
+	"github.com/nite-coder/bifrost/pkg/variable"
 )
 
 func TestRateLimitMiddleware(t *testing.T) {
@@ -219,4 +220,92 @@ func TestRateLimitMiddlewareHeaderReset(t *testing.T) {
 		m.ServeHTTP(ctx, req3)
 		assert.Equal(t, 200, req3.Response.StatusCode())
 	})
+}
+
+type captureLimiter struct {
+	key string
+}
+
+func (c *captureLimiter) Allow(_ context.Context, key string) *AllowResult {
+	c.key = key
+	res := GetAllowResult()
+	res.Allow = true
+	res.Limit = 10
+	res.Remaining = 9
+	res.ResetTime = time.Unix(1700000010, 0)
+	return res
+}
+
+func TestRateLimit_KeyEquivalence(t *testing.T) {
+	tests := []struct {
+		name    string
+		limitBy string
+		wantKey string
+	}{
+		{
+			name:    "literal key",
+			limitBy: "global",
+			wantKey: "global",
+		},
+		{
+			name:    "prefix directives and repeated directive",
+			limitBy: "$http.request.host:$http.request.path:$http.request.host",
+			wantKey: "api.example.com:/orders:api.example.com",
+		},
+		{
+			name:    "missing and unknown directives render empty",
+			limitBy: "u=$var.missing:x=$unknown",
+			wantKey: "u=:x=",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			capLim := &captureLimiter{}
+			m := &RateLimitingMiddleware{
+				options: &Options{LimitBy: tt.limitBy},
+				limiter: capLim,
+				tmpl:    variable.ParseTemplate(tt.limitBy),
+			}
+			c := app.NewContext(0)
+			c.Set(variable.RequestOrig, &variable.RequestOriginal{
+				Host: []byte("api.example.com"),
+				Path: []byte("/orders"),
+			})
+			m.ServeHTTP(context.Background(), c)
+			assert.Equal(t, tt.wantKey, capLim.key)
+		})
+	}
+}
+
+type keyRecorderLimiter struct {
+	keys []string
+}
+
+func (r *keyRecorderLimiter) Allow(_ context.Context, key string) *AllowResult {
+	r.keys = append(r.keys, key)
+	res := GetAllowResult()
+	res.Allow = true
+	return res
+}
+
+func TestRateLimit_KeyNotAliasedByPool(t *testing.T) {
+	rec := &keyRecorderLimiter{}
+	m := &RateLimitingMiddleware{
+		options: &Options{LimitBy: "$http.request.path"},
+		limiter: rec,
+		tmpl:    variable.ParseTemplate("$http.request.path"),
+	}
+	mk := func(p string) *app.RequestContext {
+		c := app.NewContext(0)
+		c.Request.SetRequestURI(p)
+		return c
+	}
+
+	m.ServeHTTP(context.Background(), mk("/aaaaaaaaaa"))
+	for range 200 {
+		m.ServeHTTP(context.Background(), mk("/bbbbbbbbbb"))
+	}
+	require.NotEmpty(t, rec.keys)
+	assert.Equal(t, "/aaaaaaaaaa", rec.keys[0])
 }

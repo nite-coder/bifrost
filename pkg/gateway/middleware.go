@@ -61,29 +61,47 @@ func (m *initMiddleware) ServeHTTP(ctx context.Context, c *app.RequestContext) {
 		}
 	}()
 
-	// create request info
-	host := make([]byte, len(c.Request.Host()))
-	copy(host, c.Request.Host())
+	// Pack original request fields into one backing slice so tracers reading
+	// RequestOriginal after the handler returns are isolated from Hertz buffer reuse.
+	hostSrc := c.Request.Host()
+	pathSrc := c.Request.Path()
+	schemeSrc := c.Request.Scheme()
+	querySrc := c.Request.QueryString()
+	total := len(hostSrc) + len(pathSrc) + len(schemeSrc) + len(querySrc)
 
-	path := make([]byte, len(c.Request.Path()))
-	copy(path, c.Request.Path())
-
-	schema := make([]byte, len(c.Request.Scheme()))
-	copy(schema, c.Request.Scheme())
-
-	querystring := make([]byte, len(c.Request.QueryString()))
-	if len(querystring) > 0 {
-		copy(querystring, c.Request.QueryString())
+	var host, path, scheme, query []byte
+	if total > 0 {
+		buf := make([]byte, total)
+		off := 0
+		if n := len(hostSrc); n > 0 {
+			copy(buf[off:], hostSrc)
+			host = buf[off : off+n : off+n]
+			off += n
+		}
+		if n := len(pathSrc); n > 0 {
+			copy(buf[off:], pathSrc)
+			path = buf[off : off+n : off+n]
+			off += n
+		}
+		if n := len(schemeSrc); n > 0 {
+			copy(buf[off:], schemeSrc)
+			scheme = buf[off : off+n : off+n]
+			off += n
+		}
+		if n := len(querySrc); n > 0 {
+			copy(buf[off:], querySrc)
+			query = buf[off : off+n : off+n]
+		}
 	}
 
 	reqOrig := &variable.RequestOriginal{
 		ServerID: m.serverID,
-		Scheme:   schema,
+		Scheme:   scheme,
 		Host:     host,
 		Path:     path,
 		Protocol: c.Request.Header.GetProtocol(),
 		Method:   variable.MethodToString(c.Request.Method()),
-		Query:    querystring,
+		Query:    query,
 	}
 
 	c.Set(variable.RequestOrig, reqOrig)

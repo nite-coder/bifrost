@@ -82,6 +82,15 @@ func (l *BufferedLogger) Write(log string) {
 	_, _ = l.writer.WriteString(log)
 }
 
+// WriteBytes writes a log entry byte slice to the buffer.
+// The underlying bufio.Writer copies p before WriteBytes returns, so callers
+// may reuse p immediately after this call.
+func (l *BufferedLogger) WriteBytes(p []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = l.writer.Write(p)
+}
+
 // Flush flushes the buffer to the underlying file.
 func (l *BufferedLogger) Flush() error {
 	l.mu.Lock()

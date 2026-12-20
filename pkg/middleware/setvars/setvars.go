@@ -3,9 +3,9 @@ package setvars
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/valyala/bytebufferpool"
 
 	"github.com/nite-coder/bifrost/pkg/middleware"
 	"github.com/nite-coder/bifrost/pkg/variable"
@@ -35,7 +35,7 @@ type Options struct {
 	Value   string
 	Default string
 
-	directives []string
+	tmpl *variable.Template
 }
 
 // Middlware is a middleware that sets variables in the request context.
@@ -50,7 +50,7 @@ func NewMiddleware(options []*Options) *Middlware {
 			continue
 		}
 
-		v.directives = variable.ParseDirectives(v.Value)
+		v.tmpl = variable.ParseTemplate(v.Value)
 	}
 
 	return &Middlware{
@@ -59,26 +59,22 @@ func NewMiddleware(options []*Options) *Middlware {
 }
 
 func (m *Middlware) ServeHTTP(_ context.Context, c *app.RequestContext) {
-	const allocationFactor = 2
 	for _, varinfo := range m.options {
-		if len(varinfo.directives) > 0 {
-			replacements := make([]string, 0, len(varinfo.directives)*allocationFactor)
-
-			for _, key := range varinfo.directives {
-				val := variable.GetString(key, c)
-
-				if val == "" {
-					val = varinfo.Default
-				}
-
-				replacements = append(replacements, key, val)
-			}
-
-			replacer := strings.NewReplacer(replacements...)
-			result := replacer.Replace(varinfo.Value)
-			c.Set(varinfo.Key, result)
-		} else {
+		if !varinfo.tmpl.HasDirectives() {
 			c.Set(varinfo.Key, varinfo.Value)
+			continue
 		}
+
+		buf := bytebufferpool.Get()
+		buf.B = varinfo.tmpl.AppendFunc(buf.B, c, func(dst []byte, key string, ctx *app.RequestContext) ([]byte, bool) {
+			start := len(dst)
+			dst = variable.AppendString(dst, key, ctx)
+			if len(dst) == start {
+				dst = append(dst, varinfo.Default...)
+			}
+			return dst, true
+		})
+		c.Set(varinfo.Key, string(buf.B))
+		bytebufferpool.Put(buf)
 	}
 }

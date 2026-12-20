@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/valyala/bytebufferpool"
 
 	"github.com/nite-coder/bifrost/pkg/connector/redis"
 	"github.com/nite-coder/bifrost/pkg/middleware"
@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	allocationFactor       = 2
 	defaultLimitStatusCode = 429
 )
 
@@ -62,9 +61,9 @@ type Options struct {
 
 // RateLimitingMiddleware is a middleware that performs rate limiting.
 type RateLimitingMiddleware struct {
-	options    *Options
-	limiter    Limiter
-	directives []string
+	options *Options
+	limiter Limiter
+	tmpl    *variable.Template
 }
 
 // NewMiddleware creates a new RateLimitingMiddleware instance.
@@ -75,10 +74,9 @@ func NewMiddleware(options Options) (*RateLimitingMiddleware, error) {
 	if options.WindowSize == 0 {
 		return nil, errors.New("window_size must be greater than 0")
 	}
-	d := variable.ParseDirectives(options.LimitBy)
 	m := &RateLimitingMiddleware{
-		options:    &options,
-		directives: d,
+		options: &options,
+		tmpl:    variable.ParseTemplate(options.LimitBy),
 	}
 	switch options.Strategy {
 	case Local:
@@ -102,10 +100,11 @@ func (m *RateLimitingMiddleware) ServeHTTP(ctx context.Context, c *app.RequestCo
 		return
 	}
 	key := m.options.LimitBy
-	vals := buildReplacer(m.directives, c)
-	if len(vals) > 0 {
-		replacer := strings.NewReplacer(vals...)
-		key = replacer.Replace(key)
+	if m.tmpl.HasDirectives() {
+		buf := bytebufferpool.Get()
+		buf.B = m.tmpl.Append(buf.B, c)
+		key = string(buf.B)
+		bytebufferpool.Put(buf)
 	}
 	if len(key) > 0 {
 		result := m.limiter.Allow(ctx, key)
@@ -149,18 +148,6 @@ func resetUnixSeconds(t time.Time) int64 {
 		return t.Unix() + 1
 	}
 	return t.Unix()
-}
-
-func buildReplacer(directives []string, c *app.RequestContext) []string {
-	if len(directives) == 0 {
-		return nil
-	}
-	replacements := make([]string, 0, len(directives)*allocationFactor)
-	for _, key := range directives {
-		val := variable.GetString(key, c)
-		replacements = append(replacements, key, val)
-	}
-	return replacements
 }
 
 // Init registers the rate_limit middleware.
