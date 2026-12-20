@@ -349,6 +349,8 @@ func (m *mockClientConnError) Invoke(
 	return m.err
 }
 
+// TestGRPCProxy_EarlyRejectOwnsRequestBody fails only under -race because
+// loopyWriter reads the marshaled payload asynchronously without exposing it.
 func TestGRPCProxy_EarlyRejectOwnsRequestBody(t *testing.T) {
 	t.Parallel()
 
