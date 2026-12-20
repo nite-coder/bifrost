@@ -17,15 +17,15 @@ import (
 func newBenchServerTracer() *serverTracer {
 	return &serverTracer{
 		httpServerRequestBodySize: prom.NewCounterVec(
-			prom.CounterOpts{Name: "bench_req_body_size", Help: "bench"},
+			prom.CounterOpts{Name: "bench_req_body_size_total", Help: "bench"},
 			[]string{labelServerID},
 		),
 		httpServerResponseBodySize: prom.NewCounterVec(
-			prom.CounterOpts{Name: "bench_resp_body_size", Help: "bench"},
+			prom.CounterOpts{Name: "bench_resp_body_size_total", Help: "bench"},
 			[]string{labelServerID},
 		),
 		httpServerRequests: prom.NewCounterVec(
-			prom.CounterOpts{Name: "bench_reqs", Help: "bench"},
+			prom.CounterOpts{Name: "bench_reqs_total", Help: "bench"},
 			[]string{
 				labelMethod,
 				labelPath,
@@ -50,7 +50,7 @@ func newBenchServerTracer() *serverTracer {
 	}
 }
 
-func newBenchMetricsContext(withRoute bool, withGRPC bool) *app.RequestContext {
+func newBenchMetricsContext(route string, grpcCode any) *app.RequestContext {
 	c := app.NewContext(0)
 	c.Request.SetMethod("GET")
 	c.Request.SetRequestURI("http://api.example.com/api/v1/orders?symbol=BTCUSDT")
@@ -65,20 +65,13 @@ func newBenchMetricsContext(withRoute bool, withGRPC bool) *app.RequestContext {
 		Path:     []byte("/api/v1/orders"),
 		Query:    []byte("symbol=BTCUSDT"),
 	})
-	if withRoute {
-		c.Set(variable.BifrostRoute, &variable.RequestRoute{
-			RouteID:   "orders",
-			Route:     "/api/v1/orders",
-			ServiceID: "spot",
-		})
-	} else {
-		c.Set(variable.BifrostRoute, &variable.RequestRoute{
-			RouteID:   "orders",
-			ServiceID: "spot",
-		})
-	}
-	if withGRPC {
-		c.Set(variable.GRPCStatusCode, codes.OK)
+	c.Set(variable.BifrostRoute, &variable.RequestRoute{
+		RouteID:   "orders",
+		Route:     route,
+		ServiceID: "spot",
+	})
+	if grpcCode != nil {
+		c.Set(variable.GRPCStatusCode, grpcCode)
 	}
 	c.Set(variable.UpstreamDuration, 5*time.Millisecond)
 	ti := traceinfo.NewTraceInfo()
@@ -96,7 +89,7 @@ func BenchmarkServerTracerFinish(b *testing.B) {
 
 	b.Run("Routed", func(b *testing.B) {
 		tr := newBenchServerTracer()
-		c := newBenchMetricsContext(true, false)
+		c := newBenchMetricsContext("/api/v1/orders", nil)
 		tr.Finish(ctx, c) // warm series
 
 		b.ReportAllocs()
@@ -108,7 +101,7 @@ func BenchmarkServerTracerFinish(b *testing.B) {
 
 	b.Run("FallbackPathAndGRPC", func(b *testing.B) {
 		tr := newBenchServerTracer()
-		c := newBenchMetricsContext(false, true)
+		c := newBenchMetricsContext("", codes.OK)
 		tr.Finish(ctx, c) // warm series
 
 		b.ReportAllocs()

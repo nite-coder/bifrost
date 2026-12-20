@@ -316,9 +316,7 @@ func TestTracer_BufferReuseRace(t *testing.T) {
 	// Concurrent Finish calls share bytebufferpool safely under -race.
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			cc := app.NewContext(0)
 			cc.Request.SetBody([]byte(`{"k":"v"}`))
 			cc.Response.SetStatusCode(200)
@@ -333,7 +331,7 @@ func TestTracer_BufferReuseRace(t *testing.T) {
 			for range 50 {
 				tr.Finish(context.Background(), cc)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	lines := strings.Split(strings.TrimSuffix(readCaptured(t, tr, out), "\n"), "\n")

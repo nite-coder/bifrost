@@ -23,6 +23,9 @@ const (
 	statusClientClosedRequest = 499
 	minPrintableChar          = 32
 	maxPrintableChar          = 126
+	decimalBase               = 10
+	hexBase                   = 16
+	escapeAllocFactor         = 2
 )
 
 // Tracer is used to record access logs.
@@ -91,7 +94,7 @@ func (t *Tracer) Finish(_ context.Context, c *app.RequestContext) {
 			if statErr := httpStats.Error(); statErr != nil && statErr.Error() == "client disconnected" {
 				status = statusClientClosedRequest
 			}
-			return strconv.AppendInt(dst, int64(status), 10), true
+			return strconv.AppendInt(dst, int64(status), decimalBase), true
 		default:
 			return dst, false
 		}
@@ -142,11 +145,11 @@ func appendEscaped(dst, s []byte, escapeType config.EscapeType) []byte {
 
 // appendEscapeString escapes special characters as lowercase unpadded \xHH sequences.
 func appendEscapeString(dst, s []byte) []byte {
-	for i := range len(s) {
+	for i := range s {
 		c := s[i]
 		if c == '"' || c == '\\' || c < minPrintableChar || c > maxPrintableChar {
 			dst = append(dst, `\x`...)
-			dst = strconv.AppendUint(dst, uint64(c), 16)
+			dst = strconv.AppendUint(dst, uint64(c), hexBase)
 		} else {
 			dst = append(dst, c)
 		}
@@ -159,7 +162,7 @@ func appendEscapeString(dst, s []byte) []byte {
 func escapeJSON(comp string) string {
 	for i := range len(comp) {
 		if needsEscape(comp[i]) {
-			return string(appendEscapeJSON(make([]byte, 0, len(comp)*2), []byte(comp)))
+			return string(appendEscapeJSON(make([]byte, 0, len(comp)*escapeAllocFactor), []byte(comp)))
 		}
 	}
 	return comp
@@ -167,7 +170,7 @@ func escapeJSON(comp string) string {
 
 func appendEscapeJSON(dst, s []byte) []byte {
 	start := 0
-	for i := range len(s) {
+	for i := range s {
 		c := s[i]
 		if !needsEscape(c) {
 			continue

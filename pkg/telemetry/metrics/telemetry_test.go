@@ -335,21 +335,21 @@ func TestServerTracer_Equivalence(t *testing.T) {
 			require.NoError(t, tr.httpServerActiveRequests.Write(&m))
 
 			if !tt.wantFinished {
-				assert.Equal(t, float64(1), m.GetGauge().GetValue())
-				assert.Empty(t, gatherMetricLabels(t, reg, "bench_reqs"))
+				assert.InDelta(t, float64(1), m.GetGauge().GetValue(), 0)
+				assert.Empty(t, gatherMetricLabels(t, reg, "bench_reqs_total"))
 				return
 			}
 
-			assert.Equal(t, float64(0), m.GetGauge().GetValue())
-			reqLabels := gatherMetricLabels(t, reg, "bench_reqs")
+			assert.InDelta(t, float64(0), m.GetGauge().GetValue(), 0)
+			reqLabels := gatherMetricLabels(t, reg, "bench_reqs_total")
 			require.Len(t, reqLabels, 1)
 			assert.Equal(t, tt.wantReqLabels, reqLabels[0])
 
-			sizeLabels := gatherMetricLabels(t, reg, "bench_req_body_size")
+			sizeLabels := gatherMetricLabels(t, reg, "bench_req_body_size_total")
 			require.Len(t, sizeLabels, 1)
 			assert.Equal(t, tt.wantSizeServer, sizeLabels[0]["server_id"])
 
-			respSizeLabels := gatherMetricLabels(t, reg, "bench_resp_body_size")
+			respSizeLabels := gatherMetricLabels(t, reg, "bench_resp_body_size_total")
 			require.Len(t, respSizeLabels, 1)
 			assert.Equal(t, tt.wantSizeServer, respSizeLabels[0]["server_id"])
 		})
@@ -379,7 +379,7 @@ func TestServerTracer_BufferReuseRace(t *testing.T) {
 		pathBuf[i] = 'X'
 	}
 
-	labels := gatherMetricLabels(t, reg, "bench_reqs")
+	labels := gatherMetricLabels(t, reg, "bench_reqs_total")
 	require.Len(t, labels, 1)
 	assert.Equal(t, "/ephemeral/path", labels[0]["path"])
 
@@ -413,6 +413,6 @@ func TestServerTracer_BufferReuseRace(t *testing.T) {
 	}
 	wg.Wait()
 
-	allLabels := gatherMetricLabels(t, reg, "bench_reqs")
+	allLabels := gatherMetricLabels(t, reg, "bench_reqs_total")
 	assert.Len(t, allLabels, 2)
 }

@@ -24,6 +24,8 @@ import (
 
 const (
 	microsecondsPerSecond = 1e6
+	decimalBase           = 10
+	floatBitSize          = 64
 )
 
 var (
@@ -181,23 +183,23 @@ func AppendString(dst []byte, key string, c *app.RequestContext) []byte {
 		return appendUpstreamRequestURI(dst, c)
 	case HTTPRequestSize:
 		if hs := getHTTPStats(c); hs != nil {
-			return strconv.AppendInt(dst, int64(hs.RecvSize()), 10)
+			return strconv.AppendInt(dst, int64(hs.RecvSize()), decimalBase)
 		}
 		return dst
 	case HTTPResponseSize:
 		if hs := getHTTPStats(c); hs != nil {
-			return strconv.AppendInt(dst, int64(hs.SendSize()), 10)
+			return strconv.AppendInt(dst, int64(hs.SendSize()), decimalBase)
 		}
 		return dst
 	case HTTPStart:
 		if t, ok := getHTTPStartTime(c); ok {
-			return strconv.AppendInt(dst, t.UnixMicro(), 10)
+			return strconv.AppendInt(dst, t.UnixMicro(), decimalBase)
 		}
 		return dst
 	case HTTPFinish:
-		return strconv.AppendInt(dst, getHTTPFinishTime(c).UnixMicro(), 10)
+		return strconv.AppendInt(dst, getHTTPFinishTime(c).UnixMicro(), decimalBase)
 	case UpstreamResponoseStatusCode:
-		return strconv.AppendInt(dst, int64(c.GetInt(UpstreamResponoseStatusCode)), 10)
+		return strconv.AppendInt(dst, int64(c.GetInt(UpstreamResponoseStatusCode)), decimalBase)
 	case UpstreamDuration:
 		return appendDurationMicros(dst, c.GetDuration(UpstreamDuration))
 	case HTTPRequestDuration:
@@ -302,7 +304,7 @@ func appendUpstreamRequestURI(dst []byte, c *app.RequestContext) []byte {
 }
 
 func appendDurationMicros(dst []byte, dur time.Duration) []byte {
-	return strconv.AppendFloat(dst, float64(dur.Microseconds())/microsecondsPerSecond, 'f', -1, 64)
+	return strconv.AppendFloat(dst, float64(dur.Microseconds())/microsecondsPerSecond, 'f', -1, floatBitSize)
 }
 
 // GetInt64 returns the int64 value of a variable or directive.

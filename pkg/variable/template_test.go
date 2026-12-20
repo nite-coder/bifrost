@@ -1,6 +1,7 @@
 package variable
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/tracer/stats"
 	"github.com/cloudwego/hertz/pkg/common/tracer/traceinfo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTemplate_Equivalence(t *testing.T) {
@@ -272,11 +274,27 @@ func TestAppendString_EqualsGetString(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.ctx()
 			for _, key := range allKeys {
-				if key == Time || key == HTTPFinish {
-					// Both depend on wall-clock timecache.Now() when unset; compare non-empty or same-second format.
+				if key == Time {
+					// Time falls back to wall-clock timecache.Now(); strip monotonic suffix and parse.
 					got := string(AppendString(nil, key, c))
 					want := GetString(key, c)
-					if tc.name == "populated" && key == HTTPFinish {
+					if tc.name == "nil" {
+						assert.Equal(t, want, got, "key=%s", key)
+						continue
+					}
+					gotBase, _, _ := strings.Cut(got, " m=")
+					wantBase, _, _ := strings.Cut(want, " m=")
+					gotT, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", gotBase)
+					require.NoError(t, err, "key=%s got=%q", key, got)
+					wantT, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", wantBase)
+					require.NoError(t, err, "key=%s want=%q", key, want)
+					assert.WithinDuration(t, wantT, gotT, time.Second, "key=%s", key)
+					continue
+				}
+				if key == HTTPFinish {
+					got := string(AppendString(nil, key, c))
+					want := GetString(key, c)
+					if tc.name == "populated" {
 						assert.Equal(t, want, got, "key=%s", key)
 					} else {
 						assert.Len(t, got, len(want), "key=%s", key)

@@ -61,24 +61,28 @@ func readRequestLabels(c *app.RequestContext) requestLabels {
 
 	var orig *variable.RequestOriginal
 	if val, found := c.Get(variable.RequestOrig); found {
-		orig, _ = val.(*variable.RequestOriginal)
+		if v, ok := val.(*variable.RequestOriginal); ok {
+			orig = v
+		}
 	}
 	if orig != nil {
 		out.rawServerID = orig.ServerID
 		out.method = orig.Method
 	}
-	out.serverID = defaultValIfEmpty(out.rawServerID, unknownLabelValue)
+	out.serverID = defaultUnknown(out.rawServerID)
 
 	var route *variable.RequestRoute
 	if val, found := c.Get(variable.BifrostRoute); found {
-		route, _ = val.(*variable.RequestRoute)
+		if v, ok := val.(*variable.RequestRoute); ok {
+			route = v
+		}
 	}
 	if route != nil {
-		out.routeID = defaultValIfEmpty(route.RouteID, unknownLabelValue)
+		out.routeID = defaultUnknown(route.RouteID)
 		if variable.IsDirective(route.ServiceID) {
-			out.serviceID = defaultValIfEmpty(strings.Clone(variable.GetString(route.ServiceID, c)), unknownLabelValue)
+			out.serviceID = defaultUnknown(strings.Clone(variable.GetString(route.ServiceID, c)))
 		} else {
-			out.serviceID = defaultValIfEmpty(route.ServiceID, unknownLabelValue)
+			out.serviceID = defaultUnknown(route.ServiceID)
 		}
 		out.path = route.Route
 	} else {
@@ -281,9 +285,9 @@ func NewTracer(opts ...Option) tracer.Tracer {
 	}
 }
 
-func defaultValIfEmpty(val, def string) string {
+func defaultUnknown(val string) string {
 	if val == "" {
-		return def
+		return unknownLabelValue
 	}
 	return val
 }

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Fixed
 
+- Fix `addprefix` middleware mutating spare capacity of its configured prefix slice across concurrent requests by rendering into a pooled buffer before calling `SetPathBytes` ([#PRNUM](https://github.com/nite-coder/bifrost/pull/PRNUM) by [0x5487](https://github.com/0x5487))
 - Fix HTTP/2 proxy sending bytes from another request when the upstream answers early with headers and an empty body by cloning the buffered request body in `hzadaptor.ToHTTPRequest` ([#153](https://github.com/nite-coder/bifrost/pull/153) by [0x5487](https://github.com/0x5487))
 - Fix `OpenAIChatAdapter.StreamChat` returning a reader over a pooled response buffer on non-streaming responses by cloning `resp.Body()` before `Reset` ([#153](https://github.com/nite-coder/bifrost/pull/153) by [0x5487](https://github.com/0x5487))
 - Fix gRPC proxy racing with `loopyWriter` after `Invoke` returns early by cloning the request payload in `rawCodec.Marshal` ([#153](https://github.com/nite-coder/bifrost/pull/153) by [0x5487](https://github.com/0x5487))
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Changed
 
+- Reduce request-path allocations and CPU by pre-parsing directive templates once (`variable.Template`), adding `variable.AppendString`, rendering `accesslog`, `ratelimit`, `setvars`, `addprefix`, and `replacepath` into `bytebufferpool` buffers (with `BufferedLogger.WriteBytes`), reading metrics labels once via `GetMetricWithLabelValues` without map allocations, and packing `RequestOriginal` bytes into one backing slice ([#PRNUM](https://github.com/nite-coder/bifrost/pull/PRNUM) by [0x5487](https://github.com/0x5487))
 - **Breaking:** replace `gopkg.in/yaml.v3` with `go.yaml.in/yaml/v4`; `config.Options.RoutesMap` and `UnmarshalYAML` take a v4 node, so importers decoding bifrost config types must use `go.yaml.in/yaml/v4`, and YAML error messages follow v4's wording ([#151](https://github.com/nite-coder/bifrost/pull/151) by [0x5487](https://github.com/0x5487))
 - Bump all packages and drop Go v1.25 support ([#146](https://github.com/nite-coder/bifrost/pull/146) by [0x5487](https://github.com/0x5487))
 
