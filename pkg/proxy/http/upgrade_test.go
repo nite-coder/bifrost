@@ -134,7 +134,7 @@ func TestProxy_UpgradeErrorPaths(t *testing.T) {
 
 			select {
 			case closeErr := <-backendCloseCh:
-				assert.ErrorIs(t, closeErr, io.EOF, "backend connection must be closed by proxy")
+				require.ErrorIs(t, closeErr, io.EOF, "backend connection must be closed by proxy")
 			case <-time.After(3 * time.Second):
 				t.Fatal("timed out waiting for backend connection to close")
 			}
