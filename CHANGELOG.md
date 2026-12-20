@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Fixed
 
-- Fix HTTP proxy `JoinURLPath` returning a slice into a pooled buffer already returned to `bytebufferpool` ([#PRNUM](https://github.com/nite-coder/bifrost/pull/PRNUM) by [0x5487](https://github.com/0x5487))
+- Fix HTTP proxy sending a request upstream with the path and query of a concurrent request; the exported `JoinURLPath` now returns a `string` instead of `[]byte` ([#152](https://github.com/nite-coder/bifrost/pull/152) by [0x5487](https://github.com/0x5487))
+- Fix trace span attributes and the `$http.request.body.json.*` / `$http.response.body.json.*` variables changing after the request's buffers are reused ([#152](https://github.com/nite-coder/bifrost/pull/152) by [0x5487](https://github.com/0x5487))
 - Fix CORS middleware to apply response headers after upstream proxying and preserve existing `Vary` header values ([#147](https://github.com/nite-coder/bifrost/pull/147) by [0x5487](https://github.com/0x5487))
 - Fix rate limit middleware to round `header_reset` up to the next whole second, align local limiter expiration using a single real clock, and preserve millisecond precision in Redis `TIME` calculations ([#148](https://github.com/nite-coder/bifrost/pull/148) by [0x5487](https://github.com/0x5487))
 - Fix in-process reload leaking the active health checkers of the replaced upstream manager ([#150](https://github.com/nite-coder/bifrost/pull/150) by [0x5487](https://github.com/0x5487))
