@@ -14,6 +14,7 @@ import (
 	"github.com/cloudwego/gjson"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/tracer/stats"
+	"github.com/cloudwego/hertz/pkg/common/tracer/traceinfo"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"github.com/nite-coder/blackbear/pkg/cast"
 	"github.com/valyala/bytebufferpool"
@@ -28,8 +29,6 @@ const (
 var (
 	reIsVariable    = regexp.MustCompile(`\$\w+(?:[._-]\w+)*`)
 	grpcContentType = []byte("application/grpc")
-	questionByte    = []byte{byte('?')}
-	spaceByte       = []byte{byte(' ')}
 	directives      = map[string]struct{}{
 		Time:                        {},
 		ClientIP:                    {},
@@ -117,18 +116,193 @@ func GetString(key string, c *app.RequestContext) string {
 	}
 
 	switch key {
-	case HTTPStart:
-		httpStart := GetTime(HTTPStart, c)
-		val, _ := cast.ToString(httpStart.UnixMicro())
-		return val
-	case HTTPFinish:
-		httpFinish := GetTime(HTTPFinish, c)
-		val, _ := cast.ToString(httpFinish.UnixMicro())
-		return val
+	case HTTPStart, HTTPFinish:
+		t, ok := val.(time.Time)
+		if !ok {
+			return ""
+		}
+		return strconv.FormatInt(t.UnixMicro(), 10)
 	default:
 		result, _ := cast.ToString(val)
 		return result
 	}
+}
+
+// AppendString appends the string value of key to dst.
+// It avoids interface boxing and temporary string allocations for high-traffic
+// request-path directives and delegates all other directives to GetString.
+func AppendString(dst []byte, key string, c *app.RequestContext) []byte {
+	if key == "" {
+		return dst
+	}
+	// Trim only when leading/trailing whitespace may be present; parsed template tokens are pre-trimmed.
+	if key[0] != '$' || key[len(key)-1] <= ' ' || key[len(key)-1] >= 0x80 {
+		key = strings.TrimSpace(key)
+		if key == "" || key[0] != '$' {
+			return dst
+		}
+	}
+	if c == nil {
+		if strings.HasPrefix(key, "$env.") {
+			return append(dst, os.Getenv(key[5:])...)
+		}
+		return dst
+	}
+
+	switch key {
+	case HTTPRequestHost:
+		if info, ok := getRequestOrig(c); ok {
+			return append(dst, info.Host...)
+		}
+		return dst
+	case HTTPRequest:
+		if info, ok := getRequestOrig(c); ok {
+			return appendHTTPRequest(dst, info)
+		}
+		return dst
+	case HTTPRequestPath:
+		if info, ok := getRequestOrig(c); ok {
+			return append(dst, info.Path...)
+		}
+		return append(dst, c.Request.Path()...)
+	case HTTPRequestURI:
+		if info, ok := getRequestOrig(c); ok {
+			return appendHTTPRequestURI(dst, info)
+		}
+		return append(dst, c.Request.RequestURI()...)
+	case HTTPRequestQuery:
+		if info, ok := getRequestOrig(c); ok {
+			return append(dst, info.Query...)
+		}
+		return append(dst, c.Request.QueryString()...)
+	case UpstreamRequest:
+		return appendUpstreamRequest(dst, c)
+	case UpstreamRequestURI:
+		return appendUpstreamRequestURI(dst, c)
+	case HTTPRequestSize:
+		if hs := getHTTPStats(c); hs != nil {
+			return strconv.AppendInt(dst, int64(hs.RecvSize()), 10)
+		}
+		return dst
+	case HTTPResponseSize:
+		if hs := getHTTPStats(c); hs != nil {
+			return strconv.AppendInt(dst, int64(hs.SendSize()), 10)
+		}
+		return dst
+	case HTTPStart:
+		if t, ok := getHTTPStartTime(c); ok {
+			return strconv.AppendInt(dst, t.UnixMicro(), 10)
+		}
+		return dst
+	case HTTPFinish:
+		return strconv.AppendInt(dst, getHTTPFinishTime(c).UnixMicro(), 10)
+	case UpstreamResponoseStatusCode:
+		return strconv.AppendInt(dst, int64(c.GetInt(UpstreamResponoseStatusCode)), 10)
+	case UpstreamDuration:
+		return appendDurationMicros(dst, c.GetDuration(UpstreamDuration))
+	case HTTPRequestDuration:
+		if dur, ok := getHTTPRequestDuration(c); ok {
+			return appendDurationMicros(dst, dur)
+		}
+		return dst
+	default:
+		return append(dst, GetString(key, c)...)
+	}
+}
+
+func getRequestOrig(c *app.RequestContext) (*RequestOriginal, bool) {
+	val, found := c.Get(RequestOrig)
+	if !found {
+		return nil, false
+	}
+	info, ok := val.(*RequestOriginal)
+	return info, ok
+}
+
+func getHTTPStats(c *app.RequestContext) traceinfo.HTTPStats {
+	traceInfo := c.GetTraceInfo()
+	if traceInfo == nil {
+		return nil
+	}
+	return traceInfo.Stats()
+}
+
+func getHTTPStartTime(c *app.RequestContext) (time.Time, bool) {
+	hs := getHTTPStats(c)
+	if hs == nil {
+		return time.Time{}, false
+	}
+	event := hs.GetEvent(stats.HTTPStart)
+	if event == nil {
+		return time.Time{}, false
+	}
+	return event.Time(), true
+}
+
+func getHTTPFinishTime(c *app.RequestContext) time.Time {
+	hs := getHTTPStats(c)
+	if hs == nil {
+		return timecache.Now()
+	}
+	event := hs.GetEvent(stats.HTTPFinish)
+	if event == nil {
+		return timecache.Now()
+	}
+	return event.Time()
+}
+
+func getHTTPRequestDuration(c *app.RequestContext) (time.Duration, bool) {
+	hs := getHTTPStats(c)
+	if hs == nil {
+		return 0, false
+	}
+	httpStart := hs.GetEvent(stats.HTTPStart)
+	if httpStart == nil {
+		return 0, false
+	}
+	httpFinish := hs.GetEvent(stats.HTTPFinish)
+	if httpFinish == nil {
+		return 0, false
+	}
+	return httpFinish.Time().Sub(httpStart.Time()), true
+}
+
+func appendHTTPRequest(dst []byte, info *RequestOriginal) []byte {
+	dst = append(dst, info.Method...)
+	dst = append(dst, ' ')
+	dst = appendHTTPRequestURI(dst, info)
+	dst = append(dst, ' ')
+	return append(dst, info.Protocol...)
+}
+
+func appendHTTPRequestURI(dst []byte, info *RequestOriginal) []byte {
+	dst = append(dst, info.Path...)
+	if len(info.Query) > 0 {
+		dst = append(dst, '?')
+		dst = append(dst, info.Query...)
+	}
+	return dst
+}
+
+func appendUpstreamRequest(dst []byte, c *app.RequestContext) []byte {
+	dst = append(dst, c.Request.Method()...)
+	dst = append(dst, ' ')
+	dst = appendUpstreamRequestURI(dst, c)
+	dst = append(dst, ' ')
+	return append(dst, c.Request.Header.GetProtocol()...)
+}
+
+func appendUpstreamRequestURI(dst []byte, c *app.RequestContext) []byte {
+	dst = append(dst, c.Request.Path()...)
+	if qs := c.Request.QueryString(); len(qs) > 0 {
+		dst = append(dst, '?')
+		dst = append(dst, qs...)
+	}
+	return dst
+}
+
+func appendDurationMicros(dst []byte, dur time.Duration) []byte {
+	return strconv.AppendFloat(dst, float64(dur.Microseconds())/microsecondsPerSecond, 'f', -1, 64)
 }
 
 // GetInt64 returns the int64 value of a variable or directive.
@@ -235,17 +409,11 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 		})
 		return hostname, true
 	case HTTPRequestHost:
-		val, found := c.Get(RequestOrig)
-		if !found {
-			return nil, false
-		}
-		info, ok := val.(*RequestOriginal)
+		info, ok := getRequestOrig(c)
 		if !ok {
 			return nil, false
 		}
-
-		host := string(info.Host)
-		return host, true
+		return string(info.Host), true
 	case ServerID:
 		val, found := c.Get(RequestOrig)
 		if !found {
@@ -274,81 +442,34 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 	case ErrorMessage:
 		return c.GetString(ErrorMessage), true
 	case HTTPRequestSize:
-		traceInfo := c.GetTraceInfo()
-		if traceInfo == nil {
+		hs := getHTTPStats(c)
+		if hs == nil {
 			return nil, false
 		}
-		httpStats := traceInfo.Stats()
-		if httpStats == nil {
-			return nil, false
-		}
-		return httpStats.RecvSize(), true
+		return hs.RecvSize(), true
 	case HTTPResponseSize:
-		traceInfo := c.GetTraceInfo()
-		if traceInfo == nil {
+		hs := getHTTPStats(c)
+		if hs == nil {
 			return nil, false
 		}
-		httpStats := traceInfo.Stats()
-		if httpStats == nil {
-			return nil, false
-		}
-		return httpStats.SendSize(), true
+		return hs.SendSize(), true
 	case HTTPStart:
-		traceInfo := c.GetTraceInfo()
-		if traceInfo == nil {
-			return nil, false
-		}
-		httpStats := traceInfo.Stats()
-		if httpStats == nil {
-			return nil, false
-		}
-
-		event := httpStats.GetEvent(stats.HTTPStart)
-		if event == nil {
-			return nil, false
-		}
-
-		start := event.Time()
-		return start, true
-	case HTTPFinish:
-		traceInfo := c.GetTraceInfo()
-		if traceInfo == nil {
-			return timecache.Now(), true
-		}
-		httpStats := traceInfo.Stats()
-		if httpStats == nil {
-			return timecache.Now(), true
-		}
-
-		event := httpStats.GetEvent(stats.HTTPFinish)
-		if event == nil {
-			return timecache.Now(), true
-		}
-
-		finish := event.Time()
-		return finish, true
-	case HTTPRequest:
-		val, found := c.Get(RequestOrig)
-		if !found {
-			return nil, false
-		}
-		info, ok := val.(*RequestOriginal)
+		start, ok := getHTTPStartTime(c)
 		if !ok {
 			return nil, false
 		}
-
-		builder := strings.Builder{}
-		_, _ = builder.WriteString(info.Method)
-		_, _ = builder.Write(spaceByte)
-		_, _ = builder.Write(info.Path)
-		if len(info.Query) > 0 {
-			_, _ = builder.Write(questionByte)
-			_, _ = builder.Write(info.Query)
+		return start, true
+	case HTTPFinish:
+		return getHTTPFinishTime(c), true
+	case HTTPRequest:
+		info, ok := getRequestOrig(c)
+		if !ok {
+			return nil, false
 		}
-
-		_, _ = builder.Write(spaceByte)
-		_, _ = builder.WriteString(info.Protocol)
-		return builder.String(), true
+		buf := bytebufferpool.Get()
+		defer bytebufferpool.Put(buf)
+		buf.B = appendHTTPRequest(buf.B, info)
+		return buf.String(), true
 	case HTTPRoute:
 		val, found := c.Get(BifrostRoute)
 		if !found {
@@ -387,23 +508,13 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 
 		return path, true
 	case HTTPRequestURI:
-		val, found := c.Get(RequestOrig)
-		if found {
-			info, ok := val.(*RequestOriginal)
-			if ok {
-				builder := strings.Builder{}
-				_, _ = builder.Write(info.Path)
-				if len(info.Query) > 0 {
-					_, _ = builder.Write(questionByte)
-					_, _ = builder.Write(info.Query)
-				}
-
-				return builder.String(), true
-			}
+		if info, ok := getRequestOrig(c); ok {
+			buf := bytebufferpool.Get()
+			defer bytebufferpool.Put(buf)
+			buf.B = appendHTTPRequestURI(buf.B, info)
+			return buf.String(), true
 		}
-
-		uri := string(c.Request.RequestURI())
-		return uri, true
+		return string(c.Request.RequestURI()), true
 
 	case HTTPRequestMethod:
 		val, found := c.Get(RequestOrig)
@@ -491,30 +602,12 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 	case UpstreamRequest:
 		buf := bytebufferpool.Get()
 		defer bytebufferpool.Put(buf)
-
-		_, _ = buf.Write(c.Request.Method())
-		_, _ = buf.Write(spaceByte)
-
-		_, _ = buf.Write(c.Request.Path())
-		if len(c.Request.QueryString()) > 0 {
-			_, _ = buf.Write(questionByte)
-			_, _ = buf.Write(c.Request.QueryString())
-		}
-
-		_, _ = buf.Write(spaceByte)
-		_, _ = buf.WriteString(c.Request.Header.GetProtocol())
-
+		buf.B = appendUpstreamRequest(buf.B, c)
 		return buf.String(), true
 	case UpstreamRequestURI:
 		buf := bytebufferpool.Get()
 		defer bytebufferpool.Put(buf)
-
-		_, _ = buf.Write(c.Request.Path())
-		if len(c.Request.QueryString()) > 0 {
-			_, _ = buf.Write(questionByte)
-			_, _ = buf.Write(c.Request.QueryString())
-		}
-
+		buf.B = appendUpstreamRequestURI(buf.B, c)
 		return buf.String(), true
 	case UpstreamRequestProtocol:
 		return c.Request.Header.GetProtocol(), true
@@ -533,37 +626,14 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 		status := c.GetInt(UpstreamResponoseStatusCode)
 		return status, true
 	case UpstreamDuration:
-		dur := c.GetDuration(UpstreamDuration)
-		mic := dur.Microseconds()
-		duration := float64(mic) / microsecondsPerSecond
-		responseTime := strconv.FormatFloat(duration, 'f', -1, 64)
-		return responseTime, true
+		return string(appendDurationMicros(nil, c.GetDuration(UpstreamDuration))), true
 
 	case HTTPRequestDuration:
-		traceInfo := c.GetTraceInfo()
-		if traceInfo == nil {
+		dur, ok := getHTTPRequestDuration(c)
+		if !ok {
 			return nil, false
 		}
-		httpStats := traceInfo.Stats()
-		if httpStats == nil {
-			return nil, false
-		}
-
-		httpStart := httpStats.GetEvent(stats.HTTPStart)
-		if httpStart == nil {
-			return nil, false
-		}
-
-		httpFinish := httpStats.GetEvent(stats.HTTPFinish)
-		if httpFinish == nil {
-			return nil, false
-		}
-
-		start := httpStart.Time()
-		finish := httpFinish.Time()
-		dur := finish.Sub(start).Microseconds()
-		duration := strconv.FormatFloat(float64(dur)/microsecondsPerSecond, 'f', -1, 64)
-		return duration, true
+		return string(appendDurationMicros(nil, dur)), true
 	case GRPCStatusCode:
 		return c.Get(GRPCStatusCode)
 	case GRPCMessage:

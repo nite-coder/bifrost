@@ -74,3 +74,34 @@ func BenchmarkGetString(b *testing.B) {
 		benchSink = s
 	}
 }
+
+func BenchmarkAppendString(b *testing.B) {
+	c := newBenchContext()
+	keys := []string{
+		HTTPRequest,
+		HTTPRequestURI,
+		HTTPRequestPath,
+		HTTPRequestHost,
+		HTTPRequestQuery,
+		UpstreamRequest,
+		UpstreamRequestURI,
+		HTTPRequestSize,
+		HTTPResponseSize,
+		HTTPStart,
+		HTTPFinish,
+		UpstreamResponoseStatusCode,
+		UpstreamDuration,
+		HTTPRequestDuration,
+	}
+	buf := make([]byte, 0, 256)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		buf = buf[:0]
+		for _, k := range keys {
+			buf = AppendString(buf, k, c)
+		}
+	}
+	_ = buf
+}
