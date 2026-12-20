@@ -52,6 +52,24 @@ func TestToHTTPRequest_Basic(t *testing.T) {
 		assert.JSONEq(t, `{"key":"value"}`, string(body))
 	})
 
+	t.Run("buffered body is cloned from request", func(t *testing.T) {
+		req := &protocol.Request{}
+		req.SetMethod("POST")
+		req.SetRequestURI("http://example.com/api/submit")
+		req.SetBody([]byte("aaaa"))
+		alias := req.Body()
+
+		httpReq, err := ToHTTPRequest(context.Background(), req)
+		require.NoError(t, err)
+
+		// Overwrite the request's backing slice as Hertz does on buffer reuse.
+		copy(alias, "bbbb")
+
+		body, err := io.ReadAll(httpReq.Body)
+		require.NoError(t, err)
+		assert.Equal(t, "aaaa", string(body))
+	})
+
 	t.Run("request with multiple headers", func(t *testing.T) {
 		req := &protocol.Request{}
 		req.SetMethod("GET")
