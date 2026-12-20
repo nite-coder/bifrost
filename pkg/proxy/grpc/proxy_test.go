@@ -379,8 +379,8 @@ func TestGRPCProxy_EarlyRejectOwnsRequestBody(t *testing.T) {
 	t.Cleanup(func() { _ = p.Close() })
 
 	payload := bytes.Repeat([]byte{'A'}, msgSize)
-	rawFrame := make([]byte, grpcHeaderLen+len(payload))
-	binary.BigEndian.PutUint32(rawFrame[1:grpcHeaderLen], uint32(len(payload)))
+	rawFrame := make([]byte, grpcHeaderLen+msgSize)
+	binary.BigEndian.PutUint32(rawFrame[1:grpcHeaderLen], msgSize)
 	copy(rawFrame[grpcHeaderLen:], payload)
 
 	for range 20 {
@@ -396,6 +396,10 @@ func TestGRPCProxy_EarlyRejectOwnsRequestBody(t *testing.T) {
 		for j := grpcHeaderLen; j < len(alias); j++ {
 			alias[j] = 'B'
 		}
-		assert.Equal(t, strconv.Itoa(int(codes.InvalidArgument)), string(c.Response.Header.Trailer().Peek("grpc-status")))
+		assert.Equal(
+			t,
+			strconv.Itoa(int(codes.InvalidArgument)),
+			string(c.Response.Header.Trailer().Peek("grpc-status")),
+		)
 	}
 }

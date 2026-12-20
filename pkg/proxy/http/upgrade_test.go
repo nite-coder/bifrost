@@ -30,7 +30,11 @@ func TestProxy_UpgradeInvalidResponseProtocol(t *testing.T) {
 		defer conn.Close()
 
 		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		_, _ = conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: bad\x01proto\r\n\r\n"))
+		_, _ = conn.Write([]byte(
+			"HTTP/1.1 101 Switching Protocols\r\n" +
+				"Connection: Upgrade\r\n" +
+				"Upgrade: bad\x01proto\r\n\r\n",
+		))
 	}()
 
 	targetURL := "http://" + ln.Addr().String()
@@ -45,7 +49,8 @@ func TestProxy_UpgradeInvalidResponseProtocol(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 
-	proxy := p.(*Proxy)
+	proxy, ok := p.(*Proxy)
+	require.True(t, ok)
 	c := app.NewContext(0)
 	c.Request.SetMethod(http.MethodGet)
 	c.Request.SetRequestURI("/ws")
