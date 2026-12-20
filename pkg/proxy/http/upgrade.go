@@ -87,6 +87,7 @@ func (p *Proxy) roundTrip(
 	resUpType := upgradeRespType(backendHeader)
 
 	if !IsASCIIPrint(resUpType) { // We know reqUpType is ASCII, it's checked by the caller.
+		err = fmt.Errorf("backend tried to switch to invalid protocol %q", resUpType)
 		p.handleError(ctx, clientCtx, err)
 		return err
 	}
