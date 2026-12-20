@@ -1,7 +1,9 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"log"
 	"net"
 	"net/http"
@@ -345,4 +347,61 @@ func (m *mockClientConnError) Invoke(
 	_ ...grpc.CallOption,
 ) error {
 	return m.err
+}
+
+// TestGRPCProxy_EarlyRejectOwnsRequestBody fails only under -race because
+// loopyWriter reads the marshaled payload asynchronously without exposing it.
+func TestGRPCProxy_EarlyRejectOwnsRequestBody(t *testing.T) {
+	t.Parallel()
+
+	const msgSize = 2 << 20 // 2 MiB
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lis.Close() })
+
+	srv := grpc.NewServer(
+		grpc.UnknownServiceHandler(func(_ any, _ grpc.ServerStream) error {
+			// Reply before reading the request so Invoke can return while loopyWriter
+			// is still reading the marshaled payload.
+			return status.Error(codes.InvalidArgument, "early reject")
+		}),
+	)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	p, err := New(Options{
+		Target: "grpc://" + lis.Addr().String(),
+		Endpoint: &target.Endpoint{
+			Address: lis.Addr().String(),
+			Weight:  1,
+			State:   target.NewState(0, 0),
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+
+	payload := bytes.Repeat([]byte{'A'}, msgSize)
+	rawFrame := make([]byte, grpcHeaderLen+msgSize)
+	binary.BigEndian.PutUint32(rawFrame[1:grpcHeaderLen], msgSize)
+	copy(rawFrame[grpcHeaderLen:], payload)
+
+	for range 20 {
+		c := app.NewContext(0)
+		c.Request.SetMethod(http.MethodPost)
+		c.Request.SetRequestURI("/test.Svc/EarlyReject")
+		c.Request.SetBody(rawFrame)
+		alias := c.Request.Body()
+
+		p.ServeHTTP(context.Background(), c)
+
+		// Overwrite the request body buffer as soon as the handler returns.
+		for j := grpcHeaderLen; j < len(alias); j++ {
+			alias[j] = 'B'
+		}
+		assert.Equal(
+			t,
+			strconv.Itoa(int(codes.InvalidArgument)),
+			string(c.Response.Header.Trailer().Peek("grpc-status")),
+		)
+	}
 }

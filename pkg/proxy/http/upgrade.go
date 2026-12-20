@@ -60,6 +60,13 @@ func (p *Proxy) roundTrip(
 		return err
 	}
 
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			_ = backendConn.Close()
+		}
+	}()
+
 	err = reqhelper.Write(req, backendConn)
 	if err != nil {
 		return err
@@ -78,38 +85,33 @@ func (p *Proxy) roundTrip(
 	}
 
 	if resp.StatusCode() != http.StatusSwitchingProtocols {
-		err = fmt.Errorf("backend returned unexpected status code %d (expected 101)", resp.StatusCode())
-		p.handleError(ctx, clientCtx, err)
-		return err
+		return fmt.Errorf("backend returned unexpected status code %d (expected 101)", resp.StatusCode())
 	}
 
 	reqUpType := upgradeReqType(&req.Header)
 	resUpType := upgradeRespType(backendHeader)
 
 	if !IsASCIIPrint(resUpType) { // We know reqUpType is ASCII, it's checked by the caller.
-		p.handleError(ctx, clientCtx, err)
-		return err
+		return fmt.Errorf("backend tried to switch to invalid protocol %q", resUpType)
 	}
 	if !strings.EqualFold(reqUpType, resUpType) {
-		err = fmt.Errorf("backend tried to switch protocol %q when %q was requested", resUpType, reqUpType)
-		p.handleError(ctx, clientCtx, err)
-		return err
+		return fmt.Errorf("backend tried to switch protocol %q when %q was requested", resUpType, reqUpType)
 	}
 
 	clientConn := clientCtx.GetConn()
 
 	_, err = clientConn.Write(backendHeader.Header())
 	if err != nil {
-		p.handleError(ctx, clientCtx, fmt.Errorf("failed to write header to client: %w", err))
-		return err
+		return fmt.Errorf("failed to write header to client: %w", err)
 	}
 
 	err = clientConn.Flush()
 	if err != nil {
-		p.handleError(ctx, clientCtx, fmt.Errorf("failed to flush header to client: %w", err))
-		return err
+		return fmt.Errorf("failed to flush header to client: %w", err)
 	}
 
+	// handleUpgradeResponse owns and closes backendConn from this point on.
+	handedOver = true
 	p.handleUpgradeResponse(ctx, clientConn, backendConn)
 	return nil
 }

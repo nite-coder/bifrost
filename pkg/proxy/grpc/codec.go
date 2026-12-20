@@ -1,6 +1,7 @@
 package grpc
 
 import (
+	"bytes"
 	"fmt"
 )
 
@@ -11,7 +12,8 @@ func (c *rawCodec) Marshal(v any) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("rawCodec.Marshal: unsupported type: %T", v)
 	}
-	return data, nil
+	// Clone because grpc-go's v0/v1 codec bridge wraps the returned slice without copying.
+	return bytes.Clone(data), nil
 }
 
 func (c *rawCodec) Unmarshal(data []byte, v any) error {

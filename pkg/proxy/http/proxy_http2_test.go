@@ -1,21 +1,30 @@
 package http
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/client"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/nite-coder/bifrost/pkg/config"
 	"github.com/nite-coder/bifrost/pkg/target"
@@ -226,4 +235,155 @@ func TestProxy_HTTP2_Timeout(t *testing.T) {
 
 	err = hClient.Do(ctx, req, resp)
 	require.Error(t, err)
+}
+
+func newSelfSignedH2TLSConfig(t *testing.T) tls.Config {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	return tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		NextProtos:   []string{"h2"},
+	}
+}
+
+func TestProxy_HTTP2_EarlyReplyOwnsRequestBody(t *testing.T) {
+	t.Parallel()
+
+	const bodySize = 2 << 20 // 2 MiB, larger than the initial HTTP/2 flow-control window
+	type serverResult struct {
+		total int
+		bad   int
+		err   error
+	}
+
+	tlsCfg := newSelfSignedH2TLSConfig(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tlsCfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	resultCh := make(chan serverResult, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			resultCh <- serverResult{err: acceptErr}
+			return
+		}
+		defer conn.Close()
+
+		preface := make([]byte, len(http2.ClientPreface))
+		if _, readErr := io.ReadFull(conn, preface); readErr != nil {
+			resultCh <- serverResult{err: readErr}
+			return
+		}
+		fr := http2.NewFramer(conn, conn)
+		if writeErr := fr.WriteSettings(); writeErr != nil {
+			resultCh <- serverResult{err: writeErr}
+			return
+		}
+
+		var hbuf bytes.Buffer
+		enc := hpack.NewEncoder(&hbuf)
+		_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+		_ = enc.WriteField(hpack.HeaderField{Name: "content-length", Value: "0"})
+		hdrBytes := append([]byte(nil), hbuf.Bytes()...)
+
+		var res serverResult
+		replied := false
+		for {
+			f, frameErr := fr.ReadFrame()
+			if frameErr != nil {
+				res.err = frameErr
+				resultCh <- res
+				return
+			}
+			switch frame := f.(type) {
+			case *http2.SettingsFrame:
+				if !frame.IsAck() {
+					_ = fr.WriteSettingsAck()
+				}
+			case *http2.HeadersFrame:
+				if !replied {
+					replied = true
+					// Reply with 200 and END_STREAM immediately, leaving the request body open.
+					_ = fr.WriteHeaders(http2.HeadersFrameParam{
+						StreamID:      frame.StreamID,
+						BlockFragment: hdrBytes,
+						EndHeaders:    true,
+						EndStream:     true,
+					})
+					_ = fr.WriteWindowUpdate(0, bodySize)
+					_ = fr.WriteWindowUpdate(frame.StreamID, bodySize)
+				}
+			case *http2.DataFrame:
+				data := frame.Data()
+				res.total += len(data)
+				res.bad += len(data) - bytes.Count(data, []byte{'A'})
+				if frame.StreamEnded() {
+					resultCh <- res
+					return
+				}
+			case *http2.RSTStreamFrame:
+				res.err = fmt.Errorf("unexpected RST_STREAM: %v", frame.ErrCode)
+				resultCh <- res
+				return
+			}
+		}
+	}()
+
+	targetURL := "https://" + ln.Addr().String()
+	clientOpts := ClientOptions{
+		IsHTTP2: true,
+		HZOptions: append(DefaultClientOptions(),
+			client.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}), /* #nosec G402 */
+		),
+	}
+	hClient, err := NewClient(clientOpts)
+	require.NoError(t, err)
+	t.Cleanup(hClient.CloseIdleConnections)
+
+	proxy, err := New(Options{
+		Target:   targetURL,
+		Protocol: config.ProtocolHTTP2,
+		Endpoint: &target.Endpoint{
+			Address: targetURL,
+			Weight:  1,
+			State:   target.NewState(0, 0),
+		},
+	}, hClient)
+	require.NoError(t, err)
+
+	c := app.NewContext(0)
+	c.Request.SetMethod(http.MethodPost)
+	c.Request.SetRequestURI("/early")
+	c.Request.SetBody(bytes.Repeat([]byte{'A'}, bodySize))
+	alias := c.Request.Body()
+
+	proxy.ServeHTTP(context.Background(), c)
+	assert.Equal(t, http.StatusOK, c.Response.StatusCode())
+
+	// Overwrite the request body buffer as soon as the handler returns.
+	for i := range alias {
+		alias[i] = 'B'
+	}
+
+	select {
+	case res := <-resultCh:
+		require.NoError(t, res.err)
+		assert.Equal(t, bodySize, res.total)
+		assert.Equal(t, 0, res.bad, "upstream must receive only bytes from the original request")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for HTTP/2 upstream to finish reading request body")
+	}
 }

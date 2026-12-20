@@ -3,6 +3,7 @@
 package hzadaptor
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -34,7 +35,8 @@ func ToHTTPRequest(ctx context.Context, req *protocol.Request) (*http.Request, e
 	} else {
 		body := req.Body()
 		if len(body) > 0 {
-			httpReq.Body = io.NopCloser(&bytesReader{b: body})
+			// Clone so the transport can keep reading after the caller reuses req's buffer.
+			httpReq.Body = io.NopCloser(&bytesReader{b: bytes.Clone(body)})
 			httpReq.ContentLength = int64(len(body))
 		}
 	}
