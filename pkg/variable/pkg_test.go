@@ -7,6 +7,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/tracer/traceinfo"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetDirective(t *testing.T) {
@@ -281,4 +282,63 @@ func TestJSONPath(t *testing.T) {
 
 	val = GetString("$http.response.body.json.age", hzCtx)
 	assert.Equal(t, "47", val)
+}
+
+func TestJSONPath_OwnsResult(t *testing.T) {
+	tests := []struct {
+		name     string
+		key      string
+		body     string
+		want     string
+		isResp   bool
+	}{
+		{
+			name: "request string field",
+			key:  "$http.request.body.json.user",
+			body: `{"user":"alice"}`,
+			want: "alice",
+		},
+		{
+			name: "request integer field",
+			key:  "$http.request.body.json.age",
+			body: `{"age":42}`,
+			want: "42",
+		},
+		{
+			name:   "response string field",
+			key:    "$http.response.body.json.user",
+			body:   `{"user":"alice"}`,
+			want:   "alice",
+			isResp: true,
+		},
+		{
+			name:   "response integer field",
+			key:    "$http.response.body.json.age",
+			body:   `{"age":42}`,
+			want:   "42",
+			isResp: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hzCtx := app.NewContext(0)
+			buf := []byte(tt.body)
+			if tt.isResp {
+				hzCtx.Response.SetBodyRaw(buf)
+			} else {
+				hzCtx.Request.SetBodyRaw(buf)
+			}
+
+			got := GetString(tt.key, hzCtx)
+			require.Equal(t, tt.want, got)
+
+			// Simulate buffer reuse overwriting the request/response body in place.
+			for i := range buf {
+				buf[i] = 'X'
+			}
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

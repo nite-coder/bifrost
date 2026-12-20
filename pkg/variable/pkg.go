@@ -642,7 +642,7 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 			}
 
 			val := gjson.Get(cast.B2S(c.Request.Body()), jsonPath)
-			return val.String(), true
+			return strings.Clone(val.String()), true
 		}
 
 		if strings.HasPrefix(key, "$http.response.body.json.") {
@@ -652,7 +652,7 @@ func directive(key string, c *app.RequestContext) (val any, found bool) {
 			}
 
 			val := gjson.Get(cast.B2S(c.Response.Body()), jsonPath)
-			return val.String(), true
+			return strings.Clone(val.String()), true
 		}
 
 		return nil, false
