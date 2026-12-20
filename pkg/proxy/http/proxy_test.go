@@ -736,8 +736,12 @@ func TestReverseProxyConcurrentURI(t *testing.T) {
 				req.SetMethod(http.MethodGet)
 				req.SetRequestURI(fmt.Sprintf("http://%s%s", proxyAddr, want))
 
-				if doErr := cli.Do(context.Background(), req, resp); doErr != nil {
+				if doErr := cli.DoTimeout(context.Background(), req, resp, 10*time.Second); doErr != nil {
 					errCh <- doErr
+					return
+				}
+				if resp.StatusCode() != http.StatusOK {
+					errCh <- fmt.Errorf("%s: status %d", want, resp.StatusCode())
 					return
 				}
 				if got := string(resp.Body()); got != want {
