@@ -155,7 +155,7 @@ func New(opts Options, httpClient *client.Client) (proxy.Proxy, error) {
 				host = req.Header.Get("host")
 			}
 
-			req.SetRequestURI(cast.B2S(JoinURLPath(req, opts.Target)))
+			req.SetRequestURI(JoinURLPath(req, opts.Target))
 
 			if len(host) > 0 {
 				req.Header.Set("Host", host)
@@ -274,8 +274,8 @@ func (p *Proxy) ServeHTTP(ctx context.Context, c *app.RequestContext) {
 			spanOptions := []trace.SpanStartOption{
 				trace.WithSpanKind(trace.SpanKindClient),
 			}
-			reqMethod := cast.B2S(outReq.Method())
-			urlFull := cast.B2S(outReq.URI().FullURI())
+			reqMethod := string(outReq.Method())
+			urlFull := string(outReq.URI().FullURI())
 			ctx, span = tracer.Start(ctx, reqMethod+" "+p.options.ServiceID, spanOptions...)
 			tracing.InjectHTTPHeader(ctx, &outReq.Header)
 			defer func() {

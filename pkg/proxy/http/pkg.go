@@ -26,7 +26,8 @@ func IsASCIIPrint(s string) bool {
 }
 
 // JoinURLPath joins the request path with the target URL path, correctly handling slashes.
-func JoinURLPath(req *protocol.Request, target string) (path []byte) {
+// It returns a string that owns its memory.
+func JoinURLPath(req *protocol.Request, target string) string {
 	aslash := req.URI().Path()[0] == '/'
 	var bslash bool
 	if strings.HasPrefix(target, "http") {
@@ -73,7 +74,7 @@ func JoinURLPath(req *protocol.Request, target string) (path []byte) {
 		}
 		_, _ = buffer.Write(req.QueryString())
 	}
-	return buffer.Bytes()
+	return buffer.String()
 }
 
 func fullURI(req *protocol.Request) string {
