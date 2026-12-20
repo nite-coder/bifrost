@@ -155,7 +155,7 @@ func New(opts Options, httpClient *client.Client) (proxy.Proxy, error) {
 				host = req.Header.Get("host")
 			}
 
-			req.SetRequestURI(cast.B2S(JoinURLPath(req, opts.Target)))
+			req.SetRequestURI(JoinURLPath(req, opts.Target))
 
 			if len(host) > 0 {
 				req.Header.Set("Host", host)

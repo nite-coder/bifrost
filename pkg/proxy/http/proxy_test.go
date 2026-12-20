@@ -3,10 +3,13 @@ package http
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -635,4 +638,117 @@ func TestProxyTags(t *testing.T) {
 	val, found := proxy.Endpoint().Tags["id"]
 	assert.True(t, found)
 	assert.Equal(t, "123", val)
+}
+
+func TestReverseProxyConcurrentURI(t *testing.T) {
+	paths := []string{
+		"/api/v1/market/index-price?symbol=HYPE_USDT",
+		"/api/v1/trade/orders-pend?symbol=USDC_USDT_",
+		"/api/v1/market/ticker-24hr?symbol=ETH__USDT",
+	}
+
+	// Ensure all test paths have equal length to exercise in-place pool buffer overwrites.
+	for i := 1; i < len(paths); i++ {
+		require.Len(t, paths[i], len(paths[0]))
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(r.RequestURI))
+	}))
+	defer upstream.Close()
+
+	lst, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	proxyAddr := lst.Addr().String()
+
+	r := server.New(
+		server.WithListener(lst),
+		server.WithExitWaitTime(1*time.Second),
+	)
+
+	proxyOptions := Options{
+		Target:   upstream.URL,
+		Protocol: config.ProtocolHTTP,
+		Endpoint: &target.Endpoint{
+			Address: upstream.Listener.Addr().String(),
+			Weight:  1,
+			State:   target.NewState(0, 0),
+		},
+	}
+
+	proxy, err := New(proxyOptions, nil)
+	require.NoError(t, err)
+	defer func() {
+		_ = proxy.Close()
+	}()
+
+	r.GET("/api/v1/*filepath", proxy.ServeHTTP)
+	go r.Spin()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+		defer cancel()
+		_ = r.Shutdown(ctx)
+	}()
+
+	require.Eventually(t, func() bool {
+		conn, dialErr := net.DialTimeout("tcp", proxyAddr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			return true
+		}
+		return false
+	}, 2*time.Second, 20*time.Millisecond, "proxy server failed to start")
+
+	cli, err := client.NewClient(client.WithMaxConnsPerHost(128))
+	require.NoError(t, err)
+
+	const (
+		workers  = 32
+		perRoute = 20
+	)
+	type mismatch struct {
+		want string
+		got  string
+	}
+	errCh := make(chan error, workers*perRoute)
+	mismatchCh := make(chan mismatch, workers*perRoute)
+
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			req := protocol.AcquireRequest()
+			resp := protocol.AcquireResponse()
+			defer protocol.ReleaseRequest(req)
+			defer protocol.ReleaseResponse(resp)
+
+			for i := range perRoute {
+				want := paths[(workerID+i)%len(paths)]
+				req.Reset()
+				resp.Reset()
+				req.SetMethod(http.MethodGet)
+				req.SetRequestURI(fmt.Sprintf("http://%s%s", proxyAddr, want))
+
+				if doErr := cli.Do(context.Background(), req, resp); doErr != nil {
+					errCh <- doErr
+					return
+				}
+				if got := string(resp.Body()); got != want {
+					mismatchCh <- mismatch{want: want, got: got}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	close(mismatchCh)
+
+	for doErr := range errCh {
+		t.Fatalf("client request failed: %v", doErr)
+	}
+	for m := range mismatchCh {
+		t.Errorf("upstream URI mismatch: got %q, want %q", m.got, m.want)
+	}
 }
