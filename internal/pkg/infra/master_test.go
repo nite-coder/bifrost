@@ -1150,6 +1150,36 @@ func TestMaster_Run_ReloadDuringRestartBackoff(t *testing.T) {
 	assert.Equal(t, replacement.Process.Pid, env.m.WorkerPID())
 }
 
+func TestMaster_Run_InitialWorkerExits(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	// Far longer than the waits below, so only the exit can end the wait for the first worker.
+	env.m.readyTimeout = time.Hour
+	env.behave("EXIT=1")
+	env.setOnStart(func(*exec.Cmd) { env.behave("HANG") })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = env.m.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		_ = env.m.Shutdown(context.Background())
+		cancel()
+		<-stopped
+	})
+
+	first := nextStarted(t, env)
+	restarted := nextStarted(t, env)
+
+	require.Eventually(t, func() bool { return env.m.WorkerPID() == restarted.Process.Pid },
+		5*time.Second, 10*time.Millisecond)
+	assert.NotEqual(t, first.Process.Pid, restarted.Process.Pid)
+	assert.True(t, logs.has("initial worker exited before it was ready")())
+	assert.False(t, logs.has("initial worker is ready")())
+}
+
 // fdSender answers the master's FD request the way a worker does.
 type fdSender struct {
 	send func() error

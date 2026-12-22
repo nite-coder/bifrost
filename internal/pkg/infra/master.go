@@ -206,12 +206,18 @@ func (m *Master) Run(ctx context.Context) error {
 	)
 
 	// Wait for worker to be ready
-	err = m.waitReady(m.WorkerPID(), nil)
+	m.mu.RLock()
+	initialExited := m.workerExitCh
+	m.mu.RUnlock()
+	err = m.waitReady(m.WorkerPID(), initialExited)
 	switch {
 	case err == nil:
 		slog.InfoContext(ctx, "initial worker is ready")
 	case errors.Is(err, errWorkerNotReady):
 		slog.WarnContext(ctx, "initial worker ready timeout, proceeding anyway")
+	case errors.Is(err, errWorkerExited):
+		// The loop below takes up the exit and restarts the worker.
+		slog.WarnContext(ctx, "initial worker exited before it was ready")
 	default:
 		// The master is shutting down.
 	}
