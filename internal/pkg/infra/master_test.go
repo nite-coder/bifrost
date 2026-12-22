@@ -874,7 +874,7 @@ func TestMaster_Reload_ReadyThenExitedIsAFailure(t *testing.T) {
 		env.mu.Lock()
 		newWorker := env.all[len(env.all)-1]
 		env.mu.Unlock()
-		assert.NoError(t, newWorker.Process.Kill())
+		require.NoError(t, newWorker.Process.Kill())
 		assert.Eventually(t, logs.has("worker exited"), 5*time.Second, time.Millisecond)
 	})
 
