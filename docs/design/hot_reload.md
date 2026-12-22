@@ -106,7 +106,7 @@ WantedBy=multi-user.target
 - **Purpose**:
   - **Registration**: Worker reports to Master after startup and initialization.
   - **FD Passing**: During hot reload, the old Worker sends FDs to the Master via this channel.
-  - **Ready Signal**: Master confirms service readiness upon receiving the "Register" message from the Worker.
+  - **Ready Signal**: A Worker that can serve sends "ready" with its PID. The Master only accepts the message that carries the PID of the Worker it is waiting for.
 
 ---
 
@@ -117,6 +117,8 @@ Adopts the **Master Intermediary** model:
 2. Master spawns Worker V2, passing the FDs to V2 via `ExtraFiles`.
 
 *Advantage*: Worker V1 and V2 do not need to be aware of each other, decoupling process dependencies.
+
+The Master keeps the received FDs and passes them to every Worker it starts, including one started by KeepAlive. It replaces the set, closing the old one, only when the current Worker sends a new one.
 
 ---
 
@@ -138,6 +140,20 @@ Adopts the **Master Intermediary** model:
   V1-->>Master: Wait() returns
   Note over Master,V2: currentWorker = V2
 ```
+
+The Master sends SIGTERM to V1 only after V2 has reported ready.
+
+### Failed Reload
+
+A reload fails when V2 cannot be started, exits before it is ready (whatever its exit code), or is not ready within 30 seconds. A configuration error, a middleware with invalid parameters and a listen address that is already in use all end this way.
+
+- V1 is not signalled. It stays the current Worker and keeps serving the configuration it loaded.
+- A V2 that is still running gets SIGTERM, then SIGKILL after 5 seconds. The reload ends when V2 has exited.
+- The Master logs `hot reload failed` with the reason and the PID of V1. A successful reload logs `hot reload completed`; `systemctl reload` reports success either way, so check the log.
+- The configuration files on disk are still the rejected ones. Repair them and send `SIGHUP` again. If V1 exits first, KeepAlive starts its replacement from those files.
+- If V1 exits while the reload is running and V2 fails, KeepAlive restarts a Worker. If V2 succeeds, V2 is the only Worker.
+
+A `SIGTERM` that arrives during a reload is handled when the reload ends.
 
 ---
 

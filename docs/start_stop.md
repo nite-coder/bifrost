@@ -82,3 +82,4 @@ systemctl reload bifrost
 2.  Master spawns a new Worker process with the new configuration.
 3.  New Worker inherits active listeners from the old Worker (Zero Downtime).
 4.  Once the new Worker is ready, Master gracefully shuts down the old Worker.
+5.  If the new Worker exits, or is not ready within 30 seconds, the old Worker keeps serving and the Master logs `hot reload failed`. See [Failed Reload](design/hot_reload.md#failed-reload).
