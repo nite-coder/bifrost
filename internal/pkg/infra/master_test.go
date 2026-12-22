@@ -826,7 +826,17 @@ func TestMaster_Reload_ReadySignalOfAnotherWorker(t *testing.T) {
 	})
 }
 
+func TestMaster_WaitReady_ExitedWorkerIsNotReady(t *testing.T) {
+	m := NewMaster(nil)
+	exited := make(chan struct{})
+	reportReady(m, 123)
+	close(exited)
+
+	assert.ErrorIs(t, m.waitReady(123, exited), errWorkerExited)
+}
+
 func TestMaster_Reload_ReadyThenExitedIsAFailure(t *testing.T) {
+	logs := recordLogs(t)
 	env := newReloadEnv(t)
 	old, oldExited := env.startOld(t)
 	env.m.readyTimeout = 10 * time.Second
@@ -836,7 +846,8 @@ func TestMaster_Reload_ReadyThenExitedIsAFailure(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			assert.Eventually(t, func() bool { return reaped(cmd.Process.Pid) }, 5*time.Second, time.Millisecond)
+			// Logged once the master has published the exit.
+			assert.Eventually(t, logs.has("worker exited"), 5*time.Second, time.Millisecond)
 			reportReady(env.m, cmd.Process.Pid)
 		}()
 	})
@@ -951,7 +962,12 @@ func TestMaster_Run_OldWorkerExitsDuringReload(t *testing.T) {
 			env.readyOnStart()
 			env.behave("HANG")
 			_ = old.Process.Kill()
-			assert.Eventually(t, func() bool { return reaped(old.Process.Pid) }, 5*time.Second, time.Millisecond)
+			// The reload runs on the master loop, the only writer of the current worker's channel.
+			select {
+			case <-env.m.workerExitCh:
+			case <-time.After(5 * time.Second):
+				t.Error("the old worker's exit was not published")
+			}
 			next(cmd)
 		})
 	}

@@ -409,7 +409,13 @@ func (m *Master) waitReady(pid int, exited <-chan struct{}) error {
 		ready := m.readyPIDs[pid]
 		m.mu.RUnlock()
 		if ready {
-			return nil
+			// A worker that has already exited is not ready, whatever it reported.
+			select {
+			case <-exited:
+				return errWorkerExited
+			default:
+				return nil
+			}
 		}
 
 		select {
@@ -575,6 +581,8 @@ func (m *Master) watchWorker(cmd *exec.Cmd, exitCh chan struct{}) {
 	// (Actually exec.Cmd doesn't automatically forward signals unless we utilize specific SysProcAttr)
 
 	err := cmd.Wait()
+	// Closed before anything else: until then a reload takes this worker for a live one.
+	close(exitCh)
 
 	exitCode := -1
 	if cmd.ProcessState != nil {
@@ -585,8 +593,6 @@ func (m *Master) watchWorker(cmd *exec.Cmd, exitCh chan struct{}) {
 		"exitCode", exitCode,
 		"error", err,
 	)
-
-	close(exitCh)
 }
 
 // handleReload performs the hot reload sequence:
@@ -638,13 +644,6 @@ func (m *Master) handleReload(ctx context.Context) error {
 
 	// Step 3: Wait for new worker ready signal
 	err = m.waitReady(newWorkerPID, newExited)
-	if err == nil {
-		select {
-		case <-newExited:
-			err = errWorkerExited
-		default:
-		}
-	}
 	if err != nil {
 		m.stopWorker(ctx, newCmd, newExited)
 
