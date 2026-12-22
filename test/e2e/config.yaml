@@ -9,3 +9,20 @@ logging:
 servers:
   test_server:
     bind: "127.0.0.1:18001"
+
+services:
+  unused:
+    url: http://127.0.0.1:1
+
+# Answered by the gateway itself, so a 200 shows that a worker is serving.
+routes:
+  alive:
+    paths:
+      - /alive
+    service_id: unused
+    middlewares:
+      - type: request_termination
+        params:
+          status_code: 200
+          content_type: text/plain
+          body: "alive"
