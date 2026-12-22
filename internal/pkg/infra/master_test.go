@@ -1023,6 +1023,36 @@ func TestMaster_Run_NewWorkerExitsAfterPromotion(t *testing.T) {
 		5*time.Second, 10*time.Millisecond)
 }
 
+func TestMaster_Run_ShutdownSignalDuringReload(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	env.m.readyTimeout = 10 * time.Second
+	_, done := env.run(t, logs)
+
+	env.setOnStart(func(cmd *exec.Cmd) {
+		env.readyOnStart()
+		// The master loop is busy here: both signals have to wait for it. A channel registered now sees only them.
+		delivered := make(chan os.Signal, 16)
+		signal.Notify(delivered, syscall.SIGHUP, syscall.SIGTERM)
+		defer signal.Stop(delivered)
+		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM} {
+			assert.NoError(t, syscall.Kill(os.Getpid(), sig))
+			// Delivered here means delivered to the master's channel too, or dropped by it.
+			assert.Equal(t, sig, <-delivered)
+		}
+		reportReady(env.m, cmd.Process.Pid)
+	})
+
+	signalSelf(t, syscall.SIGHUP)
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the SIGTERM sent during the reload was lost")
+	}
+}
+
 // fdSender answers the master's FD request the way a worker does.
 type fdSender struct {
 	send func() error

@@ -192,7 +192,9 @@ func (m *Master) Run(ctx context.Context) error {
 	}
 
 	// Setup signal handling
-	sigCh := make(chan os.Signal, 1)
+	// Signals wait here while the loop runs a reload, and delivery to a full channel is dropped: a SIGTERM that
+	// follows a SIGHUP during a reload must not be lost.
+	sigCh := make(chan os.Signal, 4)
 	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	defer signal.Stop(sigCh)
 
