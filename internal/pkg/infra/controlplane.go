@@ -449,9 +449,20 @@ func (wcp *WorkerControlPlane) SendFDs(files []*os.File, keys []string) error {
 	}
 
 	// Prepare FDs
+	// File.Fd would switch the descriptor to blocking mode, and a listener's duplicate shares that flag with the
+	// socket that is still accepting.
 	fds := make([]int, len(files))
 	for i, f := range files {
-		fds[i] = int(f.Fd())
+		rc, e := f.SyscallConn()
+		if e != nil {
+			return fmt.Errorf("failed to get syscall conn of file: %w", e)
+		}
+		e = rc.Control(func(fd uintptr) {
+			fds[i] = int(fd)
+		})
+		if e != nil {
+			return fmt.Errorf("failed to get file descriptor: %w", e)
+		}
 	}
 	rights := unix.UnixRights(fds...)
 

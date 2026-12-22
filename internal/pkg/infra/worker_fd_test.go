@@ -91,6 +91,22 @@ func TestWorkerFDHandler(t *testing.T) {
 		assert.Contains(t, mockClient.sentKeys, "key2")
 	})
 
+	t.Run("closes its duplicates after sending", func(t *testing.T) {
+		mockClient := &mockControlPlaneClient{}
+		handler := NewWorkerFDHandler(mockClient)
+
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer l.Close()
+		handler.RegisterListener(l, "key1")
+
+		require.NoError(t, handler.HandleFDRequest())
+
+		require.Len(t, mockClient.sentFDs, 1)
+		_, err = mockClient.sentFDs[0].Stat()
+		assert.ErrorIs(t, err, os.ErrClosed)
+	})
+
 	t.Run("handle request with no listeners", func(t *testing.T) {
 		mockClient := &mockControlPlaneClient{}
 		handler := NewWorkerFDHandler(mockClient)
