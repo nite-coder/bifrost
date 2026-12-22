@@ -28,6 +28,8 @@ const (
 	readyWaitTimeout       = 30 * time.Second
 	fdWaitTimeout          = 5 * time.Second
 	workerStopTimeout      = 5 * time.Second
+	// Room for the signals that arrive while the master loop is busy.
+	signalBuffer = 4
 )
 
 // Allow mocking for tests.
@@ -194,7 +196,7 @@ func (m *Master) Run(ctx context.Context) error {
 	// Setup signal handling
 	// Signals wait here while the loop runs a reload, and delivery to a full channel is dropped: a SIGTERM that
 	// follows a SIGHUP during a reload must not be lost.
-	sigCh := make(chan os.Signal, 4)
+	sigCh := make(chan os.Signal, signalBuffer)
 	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	defer signal.Stop(sigCh)
 
@@ -210,6 +212,8 @@ func (m *Master) Run(ctx context.Context) error {
 		slog.InfoContext(ctx, "initial worker is ready")
 	case errors.Is(err, errWorkerNotReady):
 		slog.WarnContext(ctx, "initial worker ready timeout, proceeding anyway")
+	default:
+		// The master is shutting down.
 	}
 
 	// Notify systemd that service is ready (for Type=notify)
@@ -654,6 +658,8 @@ func (m *Master) handleReload(ctx context.Context) error {
 			err = fmt.Errorf("new worker (pid %d) exited before it was ready: %s", newWorkerPID, newCmd.ProcessState)
 		case errors.Is(err, errWorkerNotReady):
 			err = fmt.Errorf("new worker (pid %d) was not ready within %s", newWorkerPID, m.readyTimeout)
+		default:
+			// The master is shutting down, which the error already says.
 		}
 		return reloadError(err, oldWorkerPID, oldExited)
 	}

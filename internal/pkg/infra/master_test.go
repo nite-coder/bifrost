@@ -54,6 +54,7 @@ func TestHelperProcess(_ *testing.T) {
 		}
 		if marker, found := strings.CutPrefix(arg, "IGNORE_TERM="); found {
 			signal.Ignore(syscall.SIGTERM)
+			/* #nosec G703 */
 			_ = os.WriteFile(marker, nil, 0o600)
 			<-time.After(time.Minute)
 			os.Exit(0) //nolint:revive
@@ -788,9 +789,7 @@ func TestMaster_Reload_ReadySignalOfAnotherWorker(t *testing.T) {
 
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ticker := time.NewTicker(5 * time.Millisecond)
 			defer ticker.Stop()
 			for {
@@ -801,7 +800,7 @@ func TestMaster_Reload_ReadySignalOfAnotherWorker(t *testing.T) {
 				case <-ticker.C:
 				}
 			}
-		}()
+		})
 
 		err := env.m.handleReload(context.Background())
 		close(stop)
@@ -843,13 +842,11 @@ func TestMaster_Reload_ReadyThenExitedIsAFailure(t *testing.T) {
 	env.behave("EXIT=0")
 	var wg sync.WaitGroup
 	env.setOnStart(func(cmd *exec.Cmd) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			// Logged once the master has published the exit.
 			assert.Eventually(t, logs.has("worker exited"), 5*time.Second, time.Millisecond)
 			reportReady(env.m, cmd.Process.Pid)
-		}()
+		})
 	})
 
 	err := env.m.handleReload(context.Background())
@@ -924,9 +921,9 @@ func (e *reloadEnv) run(t *testing.T, logs *logRecorder) (*exec.Cmd, <-chan erro
 	return old, done
 }
 
-func signalSelf(t *testing.T, sig syscall.Signal) {
+func hangUpSelf(t *testing.T) {
 	t.Helper()
-	require.NoError(t, syscall.Kill(os.Getpid(), sig))
+	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGHUP))
 }
 
 func nextStarted(t *testing.T, env *reloadEnv) *exec.Cmd {
@@ -947,7 +944,7 @@ func TestMaster_Run_FailedReloadIsLogged(t *testing.T) {
 	old, _ := env.run(t, logs)
 
 	env.behave("EXIT=1")
-	signalSelf(t, syscall.SIGHUP)
+	hangUpSelf(t)
 
 	require.Eventually(t, logs.has("hot reload failed"), 5*time.Second, 10*time.Millisecond)
 	assert.False(t, logs.has("hot reload completed")())
@@ -979,7 +976,7 @@ func TestMaster_Run_OldWorkerExitsDuringReload(t *testing.T) {
 		old, _ := env.run(t, logs)
 		dieThen(t, env, old, func(cmd *exec.Cmd) { reportReady(env.m, cmd.Process.Pid) })
 
-		signalSelf(t, syscall.SIGHUP)
+		hangUpSelf(t)
 		replacement := nextStarted(t, env)
 		require.Eventually(t, logs.has("hot reload completed"), 5*time.Second, 10*time.Millisecond)
 
@@ -995,7 +992,7 @@ func TestMaster_Run_OldWorkerExitsDuringReload(t *testing.T) {
 		old, _ := env.run(t, logs)
 		dieThen(t, env, old, func(cmd *exec.Cmd) { _ = cmd.Process.Kill() })
 
-		signalSelf(t, syscall.SIGHUP)
+		hangUpSelf(t)
 		rejected := nextStarted(t, env)
 		restarted := nextStarted(t, env)
 
@@ -1013,7 +1010,7 @@ func TestMaster_Run_NewWorkerExitsAfterPromotion(t *testing.T) {
 	env.run(t, logs)
 	env.readyOnStart()
 
-	signalSelf(t, syscall.SIGHUP)
+	hangUpSelf(t)
 	promoted := nextStarted(t, env)
 	require.Eventually(t, logs.has("hot reload completed"), 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, promoted.Process.Kill())
@@ -1036,14 +1033,17 @@ func TestMaster_Run_ShutdownSignalDuringReload(t *testing.T) {
 		signal.Notify(delivered, syscall.SIGHUP, syscall.SIGTERM)
 		defer signal.Stop(delivered)
 		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM} {
-			assert.NoError(t, syscall.Kill(os.Getpid(), sig))
+			if e := syscall.Kill(os.Getpid(), sig); e != nil {
+				t.Errorf("failed to send %s: %v", sig, e)
+				return
+			}
 			// Delivered here means delivered to the master's channel too, or dropped by it.
 			assert.Equal(t, sig, <-delivered)
 		}
 		reportReady(env.m, cmd.Process.Pid)
 	})
 
-	signalSelf(t, syscall.SIGHUP)
+	hangUpSelf(t)
 
 	select {
 	case err := <-done:

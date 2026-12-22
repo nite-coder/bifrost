@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 	helper := os.Getenv("GO_WANT_HELPER_PROCESS") == "1" || os.Getenv("GO_WANT_LOG_HELPER") == "1"
 	if os.Getenv(envTestProcess) == "1" && !helper {
 		_, _ = fmt.Fprintln(os.Stderr, "refusing to run: the test binary was started again by the code under test")
-		os.Exit(3) //nolint:revive
+		os.Exit(3)
 	}
 	_ = os.Setenv(envTestProcess, "1")
 
@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 		_, _ = fmt.Fprintf(os.Stderr, "FAIL: child processes left behind (pid state): %v\n", left)
 		code = 1
 	}
-	os.Exit(code) //nolint:revive
+	os.Exit(code)
 }
 
 // childrenLeft returns the children of this process, running or not waited for, that remain after the given time.

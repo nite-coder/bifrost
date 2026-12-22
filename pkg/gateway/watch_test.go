@@ -44,6 +44,12 @@ type outputLines struct {
 	mu    sync.Mutex
 }
 
+func (o *outputLines) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return strings.Join(o.lines, "\n")
+}
+
 func (o *outputLines) count(part string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -56,15 +62,9 @@ func (o *outputLines) count(part string) int {
 	return count
 }
 
-func (o *outputLines) String() string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return strings.Join(o.lines, "\n")
-}
-
 func watchedRoutes(paths ...string) string {
 	var b strings.Builder
-	b.WriteString("routes:\n")
+	_, _ = b.WriteString("routes:\n")
 	for i, path := range paths {
 		fmt.Fprintf(&b, "  r%d:\n    paths:\n      - %s\n    service_id: backend\n", i, path)
 	}
@@ -109,7 +109,10 @@ routes:
 
 // startWatchedGateway runs a gateway whose routes come from a watched provider file. extras may add to the main file,
 // starting inside its services section.
-func startWatchedGateway(t *testing.T, extras func(backend string) string) (baseURL, routesFile string, output *outputLines) {
+func startWatchedGateway(
+	t *testing.T,
+	extras func(backend string) string,
+) (baseURL, routesFile string, output *outputLines) {
 	t.Helper()
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -152,15 +155,15 @@ services:
 	cmd.Stderr = cmd.Stdout
 	require.NoError(t, cmd.Start())
 
-	output = &outputLines{}
+	lines := &outputLines{}
 	read := make(chan struct{})
 	go func() {
 		defer close(read)
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
-			output.mu.Lock()
-			output.lines = append(output.lines, scanner.Text())
-			output.mu.Unlock()
+			lines.mu.Lock()
+			lines.lines = append(lines.lines, scanner.Text())
+			lines.mu.Unlock()
 		}
 	}()
 	t.Cleanup(func() {
@@ -173,16 +176,16 @@ services:
 		}
 		_ = cmd.Wait()
 		if t.Failed() {
-			t.Log(output.String())
+			t.Log(lines.String())
 		}
 	})
 
 	baseURL = "http://127.0.0.1:" + port
-	requireStatus(t, baseURL+"/old", http.StatusOK)
-	return baseURL, routesFile, output
+	requireOK(t, baseURL+"/old")
+	return baseURL, routesFile, lines
 }
 
-func requireStatus(t *testing.T, url string, status int) {
+func requireOK(t *testing.T, url string) {
 	t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	require.Eventually(t, func() bool {
@@ -195,8 +198,8 @@ func requireStatus(t *testing.T, url string, status int) {
 			return false
 		}
 		_ = resp.Body.Close()
-		return resp.StatusCode == status
-	}, 10*time.Second, 50*time.Millisecond, "%s did not answer %d", url, status)
+		return resp.StatusCode == http.StatusOK
+	}, 10*time.Second, 50*time.Millisecond, "%s did not answer 200", url)
 }
 
 func TestWatch_RouteAddedToProviderFile(t *testing.T) {
@@ -204,7 +207,7 @@ func TestWatch_RouteAddedToProviderFile(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(routesFile, []byte(watchedRoutes("/old", "/new")), 0o600))
 
-	requireStatus(t, baseURL+"/new", http.StatusOK)
+	requireOK(t, baseURL+"/new")
 	assert.Eventually(t, func() bool {
 		return output.count(`msg="bifrost is reloaded successfully" isReloaded=true`) == 1
 	}, 5*time.Second, 50*time.Millisecond)
@@ -212,7 +215,7 @@ func TestWatch_RouteAddedToProviderFile(t *testing.T) {
 
 func TestWatch_UnchangedSaveKeepsTheEngine(t *testing.T) {
 	baseURL, routesFile, output := startWatchedGateway(t, mainExtras)
-	requireStatus(t, baseURL+"/upstream", http.StatusOK)
+	requireOK(t, baseURL+"/upstream")
 
 	require.NoError(t, os.WriteFile(routesFile, []byte("# a comment\n\n"+watchedRoutes("/old")), 0o600))
 
@@ -220,7 +223,7 @@ func TestWatch_UnchangedSaveKeepsTheEngine(t *testing.T) {
 		return output.count(`level=INFO msg="bifrost config is unchanged, reload skipped"`) == 1
 	}, 10*time.Second, 50*time.Millisecond)
 	assert.Zero(t, output.count("reloaded successfully"))
-	requireStatus(t, baseURL+"/old", http.StatusOK)
+	requireOK(t, baseURL+"/old")
 }
 
 // writeRichConfig writes a main file that uses the parts of the options a gateway could write into after loading.
