@@ -30,6 +30,8 @@ This configuration file is divided into two primary types: `static configuration
 
 If `true`, the `watch` features of each provider will be enabled.  By default, `watch` is `true`.
 
+The watch covers the provider paths, not the main configuration file. A change to the main file is picked up when a watched provider file is saved, or on a [hot reload](start_stop.md#zero-downtime-upgrade-hot-reload). A save that leaves the configuration as it was is logged as `bifrost config is unchanged, reload skipped`.
+
 ```yaml
 watch: true
 ```

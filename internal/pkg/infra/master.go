@@ -27,6 +27,9 @@ const (
 	defaultGracefulTimeout = 30 * time.Second
 	readyWaitTimeout       = 30 * time.Second
 	fdWaitTimeout          = 5 * time.Second
+	workerStopTimeout      = 5 * time.Second
+	// Room for the signals that arrive while the master loop is busy.
+	signalBuffer = 4
 )
 
 // Allow mocking for tests.
@@ -108,12 +111,14 @@ type Master struct {
 	state          MasterState
 	mu             sync.RWMutex
 	stopCh         chan struct{}
-	workerDoneCh   chan struct{} // Signals when a worker exits
-	workerExitCh   chan struct{} // Closed when the current worker process has finished waiting
-	readyCh        chan struct{} // Signaled when worker is ready
-	listenerFDs    []*os.File    // Inherited listener FDs for reload
+	workerExitCh   chan struct{} // Closed once the current worker process has been waited for
+	readyCh        chan struct{} // Wakes the waiter after readyPIDs changes
+	readyPIDs      map[int]bool  // PIDs of the workers that reported ready
+	listenerFDs    []*os.File    // Listener FDs passed to the next worker; owned by the master
 	listenerKeys   []string      // Listener keys mapped to FDs
 	listenerDataCh chan *listenerData
+	readyTimeout   time.Duration // How long a reload waits for the new worker to report ready
+	stopTimeout    time.Duration // How long a rejected worker has to exit before it is killed
 }
 
 // listenerData holds the FDs and their keys (addresses).
@@ -124,6 +129,11 @@ type listenerData struct {
 
 // ErrMasterShuttingDown is returned when operations are attempted during shutdown.
 var ErrMasterShuttingDown = errors.New("master is shutting down")
+
+var (
+	errWorkerExited   = errors.New("worker exited before it was ready")
+	errWorkerNotReady = errors.New("worker did not report ready in time")
+)
 
 // NewMaster creates a new Master instance with the given options.
 func NewMaster(opts *MasterOptions) *Master {
@@ -143,9 +153,11 @@ func NewMaster(opts *MasterOptions) *Master {
 		controlPlane:   NewControlPlane(nil),
 		state:          MasterStateIdle,
 		stopCh:         make(chan struct{}),
-		workerDoneCh:   make(chan struct{}, 1),
+		readyPIDs:      make(map[int]bool),
 		readyCh:        make(chan struct{}, 1),
 		listenerDataCh: make(chan *listenerData, 1),
+		readyTimeout:   readyWaitTimeout,
+		stopTimeout:    workerStopTimeout,
 	}
 }
 
@@ -182,7 +194,9 @@ func (m *Master) Run(ctx context.Context) error {
 	}
 
 	// Setup signal handling
-	sigCh := make(chan os.Signal, 1)
+	// Signals wait here while the loop runs a reload, and delivery to a full channel is dropped: a SIGTERM that
+	// follows a SIGHUP during a reload must not be lost.
+	sigCh := make(chan os.Signal, signalBuffer)
 	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	defer signal.Stop(sigCh)
 
@@ -192,19 +206,40 @@ func (m *Master) Run(ctx context.Context) error {
 	)
 
 	// Wait for worker to be ready
-	// This ensures we digest the initial "ready" signal so it doesn't linger for hot reload.
-	select {
-	case <-m.readyCh:
+	m.mu.RLock()
+	initialExited := m.workerExitCh
+	m.mu.RUnlock()
+	err = m.waitReady(m.WorkerPID(), initialExited)
+	switch {
+	case err == nil:
 		slog.InfoContext(ctx, "initial worker is ready")
-	case <-time.After(readyWaitTimeout):
+	case errors.Is(err, errWorkerNotReady):
 		slog.WarnContext(ctx, "initial worker ready timeout, proceeding anyway")
+	case errors.Is(err, errWorkerExited):
+		// The loop below takes up the exit and restarts the worker.
+		slog.WarnContext(ctx, "initial worker exited before it was ready")
+	default:
+		// The master is shutting down.
 	}
 
 	// Notify systemd that service is ready (for Type=notify)
 	// This is called after Worker is spawned and control plane is ready
 	NotifySystemdReady()
 
+	// The exit of the current worker that the loop has already handled, and the end of the backoff before its
+	// replacement. The backoff is waited out in the loop, so that signals are served meanwhile.
+	var handledExit chan struct{}
+	var restart <-chan time.Time
+
 	for {
+		// Only the current worker is watched: the exit of a replaced or rejected worker needs no action.
+		m.mu.RLock()
+		exited := m.workerExitCh
+		m.mu.RUnlock()
+		if exited == handledExit {
+			exited = nil
+		}
+
 		select {
 		case <-ctx.Done():
 			return m.Shutdown(ctx)
@@ -250,16 +285,9 @@ func (m *Master) Run(ctx context.Context) error {
 				// Ignore other signals
 			}
 
-		case <-m.workerDoneCh:
-			// Worker exited unexpectedly
+		case <-exited:
+			handledExit = exited
 			if m.State() == MasterStateShuttingDown {
-				continue
-			}
-
-			// If we are reloading, the old worker is expected to exit (or if it crashed early,
-			// the new worker is already on the way). We shouldn't restart the old one.
-			if m.State() == MasterStateReloading {
-				slog.InfoContext(ctx, "worker exited during hot reload (expected or ignored)", "pid", m.WorkerPID())
 				continue
 			}
 
@@ -274,19 +302,24 @@ func (m *Master) Run(ctx context.Context) error {
 					"backoff", backoff,
 				)
 				m.keepAlive.RecordRestart()
+				restart = time.After(backoff)
+			}
 
-				select {
-				case <-time.After(backoff):
-				case <-ctx.Done():
-					return m.Shutdown(ctx)
-				case <-m.stopCh:
-					return nil
-				}
+		case <-restart:
+			restart = nil
+			m.mu.RLock()
+			replaced := m.workerExitCh != handledExit
+			m.mu.RUnlock()
+			// A reload may have installed a worker during the backoff.
+			if replaced || m.State() == MasterStateShuttingDown {
+				continue
+			}
 
-				err := m.spawnAndWatch(ctx)
-				if err != nil {
-					slog.ErrorContext(ctx, "failed to restart worker", "error", err)
-				}
+			err := m.spawnAndWatch(ctx)
+			if err != nil {
+				slog.ErrorContext(ctx, "failed to restart worker", "error", err)
+				// The exit counts as handled only once a new worker is installed: take it up again.
+				handledExit = nil
 			}
 		}
 	}
@@ -353,29 +386,89 @@ func (m *Master) ControlPlane() *ControlPlane {
 	return m.controlPlane
 }
 
-// spawnAndWatch spawns a new worker and starts watching it.
+// spawnAndWatch spawns a new worker and makes it the current one.
 func (m *Master) spawnAndWatch(ctx context.Context) error {
-	cmd, err := m.spawnWorker(ctx, m.listenerFDs, m.listenerKeys) // Pass stored keys
+	cmd, exited, err := m.startWorker(ctx)
 	if err != nil {
 		return err
 	}
 
 	m.mu.Lock()
 	m.currentWorker = cmd
+	m.workerExitCh = exited
 	m.state = MasterStateRunning
 	m.mu.Unlock()
 
-	// Start watching the worker
-	m.mu.Lock()
-	exitCh := make(chan struct{})
-	m.workerExitCh = exitCh
-	m.mu.Unlock()
+	return nil
+}
 
+// startWorker spawns a worker with the stored listener FDs and waits for it in the background. The returned channel
+// is closed once the process has been waited for; cmd.ProcessState is set from then on.
+func (m *Master) startWorker(ctx context.Context) (*exec.Cmd, chan struct{}, error) {
+	cmd, err := m.spawnWorker(ctx, m.listenerFDs, m.listenerKeys)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	exited := make(chan struct{})
 	go safety.Go(ctx, func() {
-		m.watchWorker(cmd, exitCh)
+		m.watchWorker(cmd, exited)
 	})
 
-	return nil
+	return cmd, exited, nil
+}
+
+// waitReady blocks until the worker with the given PID reports ready. exited may be nil.
+func (m *Master) waitReady(pid int, exited <-chan struct{}) error {
+	timeout := time.NewTimer(m.readyTimeout)
+	defer timeout.Stop()
+
+	for {
+		m.mu.RLock()
+		ready := m.readyPIDs[pid]
+		m.mu.RUnlock()
+		if ready {
+			// A worker that has already exited is not ready, whatever it reported.
+			select {
+			case <-exited:
+				return errWorkerExited
+			default:
+				return nil
+			}
+		}
+
+		select {
+		case <-m.readyCh:
+		case <-exited:
+			return errWorkerExited
+		case <-m.stopCh:
+			return ErrMasterShuttingDown
+		case <-timeout.C:
+			return errWorkerNotReady
+		}
+	}
+}
+
+// stopWorker ends a worker that will not be used and returns once it has been waited for.
+func (m *Master) stopWorker(ctx context.Context, cmd *exec.Cmd, exited <-chan struct{}) {
+	select {
+	case <-exited:
+		return
+	default:
+	}
+
+	err := cmd.Process.Signal(syscall.SIGTERM)
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		slog.ErrorContext(ctx, "failed to send SIGTERM to worker", "error", err, "workerPID", cmd.Process.Pid)
+	}
+
+	select {
+	case <-exited:
+	case <-time.After(m.stopTimeout):
+		slog.WarnContext(ctx, "worker did not stop, sending SIGKILL", "workerPID", cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		<-exited
+	}
 }
 
 // spawnWorker starts a new Worker process with inherited file descriptors and keys.
@@ -500,37 +593,25 @@ func (m *Master) spawnWorker(ctx context.Context, extraFiles []*os.File, keys []
 	return cmd, nil
 }
 
-// watchWorker monitors the Worker process and handles unexpected exits.
+// watchWorker waits for a Worker process. It is the only caller of Wait for that process.
 func (m *Master) watchWorker(cmd *exec.Cmd, exitCh chan struct{}) {
 	// Disable signal forwarding to this child
 	// We handle signals manually in Master and forward them if needed
 	// (Actually exec.Cmd doesn't automatically forward signals unless we utilize specific SysProcAttr)
 
 	err := cmd.Wait()
+	// Closed before anything else: until then a reload takes this worker for a live one.
 	close(exitCh)
 
-	m.mu.RLock()
-	currentWorker := m.currentWorker
-	m.mu.RUnlock()
-
-	// Only notify if this is still the current worker
-	if currentWorker == cmd {
-		exitCode := -1
-		if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
-			exitCode = exitError.ExitCode()
-		}
-
-		slog.Info("worker exited",
-			"pid", cmd.Process.Pid,
-			"exitCode", exitCode,
-			"error", err,
-		)
-
-		select {
-		case m.workerDoneCh <- struct{}{}:
-		default:
-		}
+	exitCode := -1
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
 	}
+	slog.Info("worker exited",
+		"pid", cmd.Process.Pid,
+		"exitCode", exitCode,
+		"error", err,
+	)
 }
 
 // handleReload performs the hot reload sequence:
@@ -538,6 +619,9 @@ func (m *Master) watchWorker(cmd *exec.Cmd, exitCh chan struct{}) {
 //  2. Spawn new Worker with FDs
 //  3. Wait for new Worker ready signal
 //  4. Send SIGTERM to old Worker
+//
+// The old Worker is stopped only after the new one has reported ready. Otherwise the new one is stopped, the old one
+// stays current and an error is returned.
 func (m *Master) handleReload(ctx context.Context) error {
 	m.mu.Lock()
 	if m.state != MasterStateRunning {
@@ -546,6 +630,7 @@ func (m *Master) handleReload(ctx context.Context) error {
 	}
 	m.state = MasterStateReloading
 	oldWorker := m.currentWorker
+	oldExited := m.workerExitCh
 	oldWorkerPID := 0
 	if oldWorker != nil && oldWorker.Process != nil {
 		oldWorkerPID = oldWorker.Process.Pid
@@ -563,69 +648,52 @@ func (m *Master) handleReload(ctx context.Context) error {
 	slog.InfoContext(ctx, "starting hot reload", "oldWorkerPID", oldWorkerPID)
 
 	// Step 1: Request FDs from old worker
-	var fds []*os.File
-	var keys []string
-	if oldWorkerPID > 0 {
-		// Clear any stale data
-		select {
-		case <-m.listenerDataCh:
-		default:
-		}
-
-		err := m.controlPlane.SendMessage(oldWorkerPID, &ControlMessage{
-			Type: MessageTypeFDRequest,
-		})
-		if err != nil {
-			slog.WarnContext(ctx, "failed to request FDs from old worker", "error", err)
-			// Continue without FDs - new worker will create new listeners
-		} else {
-			// Wait for FDs via channel
-			select {
-			case data := <-m.listenerDataCh:
-				fds = data.fds
-				keys = data.keys
-			case <-time.After(fdWaitTimeout):
-				slog.WarnContext(ctx, "timeout waiting for FDs from old worker")
-			}
-		}
-	}
+	m.refreshListenerFDs(ctx, oldWorkerPID)
 
 	// Step 2: Spawn new worker with FDs
-	m.listenerFDs = fds
-	m.listenerKeys = keys
-	newCmd, err := m.spawnWorker(ctx, fds, keys)
+	m.mu.Lock()
+	clear(m.readyPIDs)
+	m.mu.Unlock()
+
+	newCmd, newExited, err := m.startWorker(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to spawn new worker: %w", err)
+		return reloadError(fmt.Errorf("failed to spawn new worker: %w", err), oldWorkerPID, oldExited)
 	}
+	newWorkerPID := newCmd.Process.Pid
 
-	// Step 2b: Drain any stale ready signals
-	select {
-	case <-m.readyCh:
-		slog.InfoContext(ctx, "drained stale ready signal")
-	default:
-	}
+	// Step 3: Wait for new worker ready signal
+	err = m.waitReady(newWorkerPID, newExited)
+	if err != nil {
+		m.stopWorker(ctx, newCmd, newExited)
 
-	// Step 3: Wait for new worker ready signal (with timeout)
-	readyTimeout := readyWaitTimeout
-	select {
-	case <-m.readyCh:
-		slog.InfoContext(ctx, "new worker is ready", "newWorkerPID", newCmd.Process.Pid)
-	case <-time.After(readyTimeout):
-		slog.WarnContext(ctx, "new worker ready timeout, proceeding anyway")
+		switch {
+		case errors.Is(err, errWorkerExited):
+			err = exitedBeforeReady(newCmd)
+		case errors.Is(err, errWorkerNotReady):
+			err = fmt.Errorf("new worker (pid %d) was not ready within %s", newWorkerPID, m.readyTimeout)
+		default:
+			// The master is shutting down, which the error already says.
+		}
+		return reloadError(err, oldWorkerPID, oldExited)
 	}
+	slog.InfoContext(ctx, "new worker is ready", "newWorkerPID", newWorkerPID)
 
 	// Step 4: Update current worker and stop old one
 	m.mu.Lock()
+	if m.state == MasterStateShuttingDown {
+		m.mu.Unlock()
+		m.stopWorker(ctx, newCmd, newExited)
+		return ErrMasterShuttingDown
+	}
+	select {
+	case <-newExited:
+		m.mu.Unlock()
+		return reloadError(exitedBeforeReady(newCmd), oldWorkerPID, oldExited)
+	default:
+	}
 	m.currentWorker = newCmd
-	// Create new exit channel for the new worker
-	m.workerExitCh = make(chan struct{})
-	newExitCh := m.workerExitCh
+	m.workerExitCh = newExited
 	m.mu.Unlock()
-
-	// Start watching new worker
-	go safety.Go(ctx, func() {
-		m.watchWorker(newCmd, newExitCh)
-	})
 
 	// Gracefully stop old worker
 	if oldWorker != nil && oldWorker.Process != nil {
@@ -643,10 +711,75 @@ func (m *Master) handleReload(ctx context.Context) error {
 
 	slog.Log(ctx, log.LevelNotice, "hot reload completed",
 		"oldWorkerPID", oldWorkerPID,
-		"newWorkerPID", newCmd.Process.Pid,
+		"newWorkerPID", newWorkerPID,
 	)
 
 	return nil
+}
+
+// refreshListenerFDs replaces the stored listener FDs with the current worker's. When that worker sends none, the
+// stored set stays: it refers to the same sockets.
+func (m *Master) refreshListenerFDs(ctx context.Context, workerPID int) {
+	// A set that arrived after an earlier request timed out.
+	select {
+	case data := <-m.listenerDataCh:
+		closeFiles(data.fds)
+	default:
+	}
+
+	if workerPID > 0 {
+		err := m.controlPlane.SendMessage(workerPID, &ControlMessage{
+			Type: MessageTypeFDRequest,
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "failed to request FDs from old worker", "error", err)
+		} else {
+			// Wait for FDs via channel
+			select {
+			case data := <-m.listenerDataCh:
+				if len(data.fds) > 0 {
+					closeFiles(m.listenerFDs)
+					m.listenerFDs = data.fds
+					m.listenerKeys = data.keys
+					return
+				}
+			case <-time.After(fdWaitTimeout):
+				slog.WarnContext(ctx, "timeout waiting for FDs from old worker")
+			}
+		}
+	}
+
+	if len(m.listenerFDs) > 0 {
+		slog.WarnContext(ctx, "no listener FDs from old worker, passing the stored ones", "keys", m.listenerKeys)
+	}
+}
+
+// exitedBeforeReady describes a new worker that ended before it could take over. cmd must have been waited for.
+func exitedBeforeReady(cmd *exec.Cmd) error {
+	return fmt.Errorf("new worker (pid %d) exited before it was ready: %s", cmd.Process.Pid, cmd.ProcessState)
+}
+
+// reloadError adds to the cause of a failed reload what happens to the old worker.
+func reloadError(cause error, oldWorkerPID int, oldExited <-chan struct{}) error {
+	select {
+	case <-oldExited:
+		return fmt.Errorf(
+			"%w; old worker (pid %d) has exited and will be restarted from the configuration files on disk",
+			cause, oldWorkerPID,
+		)
+	default:
+		return fmt.Errorf(
+			"%w; old worker (pid %d) keeps serving the previous configuration; "+
+				"the configuration files on disk are still the rejected ones",
+			cause, oldWorkerPID,
+		)
+	}
+}
+
+func closeFiles(files []*os.File) {
+	for _, f := range files {
+		_ = f.Close()
+	}
 }
 
 // handleControlMessage handles messages from workers.
@@ -657,6 +790,9 @@ func (m *Master) handleControlMessage(_ net.Conn, msg *ControlMessage) {
 
 	case MessageTypeReady:
 		slog.Info("worker ready", "workerPID", msg.WorkerPID)
+		m.mu.Lock()
+		m.readyPIDs[msg.WorkerPID] = true
+		m.mu.Unlock()
 		select {
 		case m.readyCh <- struct{}{}:
 		default:
@@ -675,9 +811,7 @@ func (m *Master) handleFDTransfer(fds []*os.File, keys []string) {
 	case m.listenerDataCh <- &listenerData{fds: fds, keys: keys}:
 	default:
 		slog.Warn("received FDs but no reload in progress or channel full", "count", len(fds))
-		for _, f := range fds {
-			_ = f.Close()
-		}
+		closeFiles(fds)
 	}
 }
 

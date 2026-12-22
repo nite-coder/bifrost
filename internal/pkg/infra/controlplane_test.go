@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TempSocketPath(t *testing.T, name string) string {
@@ -257,4 +258,48 @@ func TestWorkerControlPlane_Start(t *testing.T) {
 	case <-time.After(1 * time.Second):
 		t.Fatal("Start loop did not exit")
 	}
+}
+
+// Sending a listener must leave the socket it shares with the accept loop non-blocking.
+func TestWorkerControlPlane_SendFDs_KeepsListenerNonBlocking(t *testing.T) {
+	socketPath := TempSocketPath(t, "nonblock.sock")
+	cp := NewControlPlane(&ControlPlaneOptions{SocketPath: socketPath})
+	received := make(chan []*os.File, 1)
+	cp.SetFDHandler(func(fds []*os.File, _ []string) { received <- fds })
+	require.NoError(t, cp.Listen())
+	defer cp.Close()
+	go func() { _ = cp.Accept(t.Context()) }()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	tcpListener, ok := listener.(*net.TCPListener)
+	require.True(t, ok)
+	file, err := tcpListener.File()
+	require.NoError(t, err)
+	defer file.Close()
+
+	nonBlocking := func() bool {
+		raw, e := tcpListener.SyscallConn()
+		require.NoError(t, e)
+		var flags int
+		require.NoError(t, raw.Control(func(fd uintptr) {
+			flags, e = unix.FcntlInt(fd, unix.F_GETFL, 0)
+		}))
+		require.NoError(t, e)
+		return flags&unix.O_NONBLOCK != 0
+	}
+	require.True(t, nonBlocking())
+
+	wcp := NewWorkerControlPlane(socketPath)
+	require.NoError(t, wcp.SendFDs([]*os.File{file}, []string{"key"}))
+
+	select {
+	case fds := <-received:
+		require.Len(t, fds, 1)
+		_ = fds[0].Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("no FDs received")
+	}
+	assert.True(t, nonBlocking(), "the listener was left in blocking mode")
 }

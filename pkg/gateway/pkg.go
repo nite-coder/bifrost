@@ -2,19 +2,18 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"os/signal"
+	"reflect"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/bytedance/sonic"
 	cgopool "github.com/cloudwego/gopkg/concurrency/gopool"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/cloudwego/netpoll"
@@ -133,25 +132,10 @@ func Run(mainOptions config.Options) (err error) {
 			mainOptions = newMainOptions
 		}
 
-		b, e := sonic.Marshal(mainOptions)
-		if e != nil {
-			return e
-		}
-
 		oldBifrost := GetBifrost()
-		if oldBifrost != nil {
-			b1, e1 := sonic.Marshal(oldBifrost.options)
-			if e1 != nil {
-				return e1
-			}
-
-			sha256sum := sha256.Sum256(b)
-			sha256sum1 := sha256.Sum256(b1)
-			if sha256sum == sha256sum1 {
-				// the content of config is not changed
-				slog.Error("bifrost is reloaded successfully", "isReloaded", false)
-				return nil
-			}
+		if oldBifrost != nil && sameOptions(mainOptions, *oldBifrost.options) {
+			slog.Info("bifrost config is unchanged, reload skipped")
+			return nil
 		}
 
 		// validate config file
@@ -281,6 +265,12 @@ func Run(mainOptions config.Options) (err error) {
 
 	slog.Debug("received shutdown signal", "signal", sigs, "pid", os.Getpid())
 	return nil
+}
+
+// sameOptions reports whether two loaded configurations are identical. The structs are compared, not an encoding of
+// them: encodings leave out the fields tagged "-", routes among them.
+func sameOptions(a, b config.Options) bool {
+	return reflect.DeepEqual(a, b)
 }
 
 func shutdown(ctx context.Context, mode ShutdownMode) error {

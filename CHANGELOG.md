@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Fixed
 
+- Fix hot reload stopping the only working worker when the new worker exits or is not ready in time; the old worker keeps serving and the error is logged ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
+- Fix a change of routes alone not being applied by the file watcher although the log reported a successful reload; a save that changes nothing is now logged as skipped ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
+- Fix the master staying up without a worker after a worker restart that could not be started, and serve signals while it waits to restart ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
+- Fix infra tests starting the whole test binary again on `SIGHUP` ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
 - Fix `addprefix` middleware mutating spare capacity of its configured prefix slice across concurrent requests by rendering into a pooled buffer before calling `SetPathBytes` ([#154](https://github.com/nite-coder/bifrost/pull/154) by [0x5487](https://github.com/0x5487))
 - Fix HTTP/2 proxy sending bytes from another request when the upstream answers early with headers and an empty body by cloning the buffered request body in `hzadaptor.ToHTTPRequest` ([#153](https://github.com/nite-coder/bifrost/pull/153) by [0x5487](https://github.com/0x5487))
 - Fix `OpenAIChatAdapter.StreamChat` returning a reader over a pooled response buffer on non-streaming responses by cloning `resp.Body()` before `Reset` ([#153](https://github.com/nite-coder/bifrost/pull/153) by [0x5487](https://github.com/0x5487))

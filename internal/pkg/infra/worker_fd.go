@@ -87,6 +87,8 @@ func (h *WorkerFDHandler) HandleFDRequest() error {
 	}
 
 	slog.Info("sending FDs to Master", "count", len(files))
+	// The files are duplicates of the listeners' descriptors and are of no use once sent.
+	defer closeFiles(files)
 	return h.wcp.SendFDs(files, keys)
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -140,28 +142,54 @@ func TestIsWaiting(t *testing.T) {
 	assert.True(t, z.IsWaiting())
 }
 
+// recordingRunner stands in for the command that starts the upgraded process.
+type recordingRunner struct {
+	calls   chan []string
+	started []*exec.Cmd
+}
+
+func (r *recordingRunner) Command(name string, arg ...string) *exec.Cmd {
+	cmd := exec.CommandContext(context.Background(), "true")
+	r.started = append(r.started, cmd)
+	r.calls <- append([]string{name}, arg...)
+	return cmd
+}
+
 func TestWaitForUpgrade(t *testing.T) {
+	logs := recordLogs(t)
+	runner := &recordingRunner{calls: make(chan []string, 1)}
 	z := New(Options{})
+	z.command = runner
 
-	errCh := make(chan error, 1)
+	// Keeps the signal from ending the test binary if the waiter is not listening.
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGHUP)
+
+	done := make(chan struct{})
 	go func() {
-		errCh <- z.WaitForUpgrade(context.Background())
+		defer close(done)
+		assert.NoError(t, z.WaitForUpgrade(context.Background()))
 	}()
+	t.Cleanup(func() {
+		assert.NoError(t, z.Close(context.Background()))
+		<-done
+		// The waiter has ended, so no further command is started.
+		for _, cmd := range runner.started {
+			assert.NoError(t, cmd.Wait())
+		}
+		signal.Stop(guard)
+	})
 
-	// Wait for goroutine to start waiting
-	time.Sleep(100 * time.Millisecond)
+	require.Eventually(t, logs.has("waiting for SIGHUP signal to trigger upgrade"), 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGHUP))
 
-	// Send SIGHUP
-	p, err := os.FindProcess(os.Getpid())
-	require.NoError(t, err)
-	err = p.Signal(syscall.SIGHUP)
-	require.NoError(t, err)
-
-	<-time.After(200 * time.Millisecond)
-	z.mu.Lock()
-	state := z.state
-	z.mu.Unlock()
-	assert.Equal(t, waitingState, state)
+	select {
+	case args := <-runner.calls:
+		assert.Equal(t, os.Args, args)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no upgrade process was started")
+	}
+	assert.True(t, z.IsWaiting())
 }
 
 func TestDefaultProcessFinder(t *testing.T) {

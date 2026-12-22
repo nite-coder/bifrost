@@ -56,6 +56,8 @@ providers:
 | paths      | `[]string` |                | Directories or files to be loaded.  (Skip subdirectories)              |
 | watch      | `bool`     | `true`         | if `true`, changes to `dynamic configuration` take effect immediately. |
 
+The watch covers the files under `paths`, not the main configuration file.
+
 ## K8S
 
 Kubernetes service discovery.  If the gateway is running in a k8s cluster, you can use upstream with k8s service discovery
