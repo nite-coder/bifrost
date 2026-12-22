@@ -220,8 +220,10 @@ func (m *Master) Run(ctx context.Context) error {
 	// This is called after Worker is spawned and control plane is ready
 	NotifySystemdReady()
 
-	// The exit of the current worker that the loop has already handled.
+	// The exit of the current worker that the loop has already handled, and the end of the backoff before its
+	// replacement. The backoff is waited out in the loop, so that signals are served meanwhile.
 	var handledExit chan struct{}
+	var restart <-chan time.Time
 
 	for {
 		// Only the current worker is watched: the exit of a replaced or rejected worker needs no action.
@@ -294,19 +296,24 @@ func (m *Master) Run(ctx context.Context) error {
 					"backoff", backoff,
 				)
 				m.keepAlive.RecordRestart()
+				restart = time.After(backoff)
+			}
 
-				select {
-				case <-time.After(backoff):
-				case <-ctx.Done():
-					return m.Shutdown(ctx)
-				case <-m.stopCh:
-					return nil
-				}
+		case <-restart:
+			restart = nil
+			m.mu.RLock()
+			replaced := m.workerExitCh != handledExit
+			m.mu.RUnlock()
+			// A reload may have installed a worker during the backoff.
+			if replaced || m.State() == MasterStateShuttingDown {
+				continue
+			}
 
-				err := m.spawnAndWatch(ctx)
-				if err != nil {
-					slog.ErrorContext(ctx, "failed to restart worker", "error", err)
-				}
+			err := m.spawnAndWatch(ctx)
+			if err != nil {
+				slog.ErrorContext(ctx, "failed to restart worker", "error", err)
+				// The exit counts as handled only once a new worker is installed: take it up again.
+				handledExit = nil
 			}
 		}
 	}

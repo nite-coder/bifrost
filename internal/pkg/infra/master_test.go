@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -603,6 +604,8 @@ type reloadEnv struct {
 	started chan *exec.Cmd
 	// onStart runs on the spawning goroutine right after a worker process starts.
 	onStart func(cmd *exec.Cmd)
+	// startErr, when set, decides whether the next spawn fails.
+	startErr func() error
 	// mode tells the workers spawned from now on how to behave.
 	mode string
 	all  []*exec.Cmd
@@ -641,6 +644,14 @@ func newReloadEnv(t *testing.T) *reloadEnv {
 		return fakeExecCommandContext(ctx, name, append(args, env.mode)...)
 	}
 	startCommand = func(cmd *exec.Cmd) error {
+		env.mu.Lock()
+		startErr := env.startErr
+		env.mu.Unlock()
+		if startErr != nil {
+			if err := startErr(); err != nil {
+				return err
+			}
+		}
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -667,6 +678,12 @@ func newReloadEnv(t *testing.T) *reloadEnv {
 	})
 
 	return env
+}
+
+func (e *reloadEnv) setStartErr(f func() error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.startErr = f
 }
 
 // startOld spawns the worker that a reload replaces.
@@ -1051,6 +1068,86 @@ func TestMaster_Run_ShutdownSignalDuringReload(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the SIGTERM sent during the reload was lost")
 	}
+}
+
+func TestMaster_Run_RestartSpawnFailsOnce(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	old, done := env.run(t, logs)
+	var attempts atomic.Int32
+	env.setStartErr(func() error {
+		if attempts.Add(1) == 1 {
+			return errors.New("no more processes")
+		}
+		return nil
+	})
+
+	require.NoError(t, old.Process.Kill())
+
+	restarted := nextStarted(t, env)
+	require.Eventually(t, func() bool { return env.m.WorkerPID() == restarted.Process.Pid },
+		5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, int32(2), attempts.Load())
+	assert.Empty(t, done)
+}
+
+func TestMaster_Run_RestartSpawnAlwaysFails(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	old, done := env.run(t, logs)
+	var attempts atomic.Int32
+	env.setStartErr(func() error {
+		attempts.Add(1)
+		return errors.New("no more processes")
+	})
+
+	require.NoError(t, old.Process.Kill())
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrRestartLimitExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the master stayed up without a worker")
+	}
+	assert.Equal(t, int32(defaultMaxRestartsPerMinute), attempts.Load())
+}
+
+func TestMaster_Run_ShutdownSignalDuringRestartBackoff(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	env.m.keepAlive = NewKeepAlive(&KeepAliveOptions{InitialBackoff: time.Hour, MaxBackoff: time.Hour})
+	old, done := env.run(t, logs)
+
+	require.NoError(t, old.Process.Kill())
+	require.Eventually(t, logs.has("worker exited unexpectedly, restarting"), 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the SIGTERM waited for the backoff")
+	}
+}
+
+func TestMaster_Run_ReloadDuringRestartBackoff(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	env.m.keepAlive = NewKeepAlive(&KeepAliveOptions{InitialBackoff: 2 * time.Second})
+	env.m.readyTimeout = 10 * time.Second
+	old, _ := env.run(t, logs)
+	env.readyOnStart()
+
+	require.NoError(t, old.Process.Kill())
+	require.Eventually(t, logs.has("worker exited unexpectedly, restarting"), 5*time.Second, 10*time.Millisecond)
+	hangUpSelf(t)
+
+	replacement := nextStarted(t, env)
+	require.Eventually(t, logs.has("hot reload completed"), 1500*time.Millisecond, 10*time.Millisecond,
+		"the reload waited for the backoff")
+	assert.Never(t, func() bool { return len(env.started) > 0 }, 3*time.Second, 10*time.Millisecond,
+		"the pending restart spawned a second worker")
+	assert.Equal(t, replacement.Process.Pid, env.m.WorkerPID())
 }
 
 // fdSender answers the master's FD request the way a worker does.
