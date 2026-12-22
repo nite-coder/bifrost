@@ -53,6 +53,20 @@ func TestHelperProcess(_ *testing.T) {
 			}
 			os.Exit(0) //nolint:revive
 		}
+		if marker, found := strings.CutPrefix(arg, "USR1="); found {
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGUSR1)
+			/* #nosec G703 */
+			_ = os.WriteFile(marker+".listening", nil, 0o600)
+			select {
+			case <-sigCh:
+				/* #nosec G703 */
+				_ = os.WriteFile(marker, nil, 0o600)
+			case <-time.After(time.Minute):
+			}
+			<-time.After(time.Minute)
+			os.Exit(0) //nolint:revive
+		}
 		if marker, found := strings.CutPrefix(arg, "IGNORE_TERM="); found {
 			signal.Ignore(syscall.SIGTERM)
 			/* #nosec G703 */
@@ -575,9 +589,6 @@ func TestMaster_FDTransfer(t *testing.T) {
 
 	f2, err := os.CreateTemp(t.TempDir(), "test_fd_dropped")
 	require.NoError(t, err)
-	// handleFDTransfer should close f2
-	// We can't easily verify Close() was called on f2 without mocking OS file or using finalizers
-	// But we can verify it doesn't block.
 
 	done := make(chan struct{})
 	go func() {
@@ -591,6 +602,7 @@ func TestMaster_FDTransfer(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("handleFDTransfer blocked when channel full")
 	}
+	assertFilesClosed(t, []*os.File{f2})
 }
 
 func reportReady(m *Master, pid int) {
@@ -1190,6 +1202,40 @@ func TestMaster_Run_InitialWorkerExits(t *testing.T) {
 	assert.NotEqual(t, first.Process.Pid, restarted.Process.Pid)
 	assert.True(t, logs.has("initial worker exited before it was ready")())
 	assert.False(t, logs.has("initial worker is ready")())
+}
+
+func TestMaster_Run_ForwardsSIGUSR1ToWorker(t *testing.T) {
+	logs := recordLogs(t)
+	env := newReloadEnv(t)
+	marker := filepath.Join(t.TempDir(), "usr1")
+	env.behave("USR1=" + marker)
+	env.run(t, logs)
+	exists := func(path string) func() bool {
+		return func() bool {
+			_, err := os.Stat(path)
+			return err == nil
+		}
+	}
+	// Before the worker listens, the signal would end it.
+	require.Eventually(t, exists(marker+".listening"), 5*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGUSR1))
+
+	assert.Eventually(t, exists(marker), 5*time.Second, 10*time.Millisecond, "the worker did not get SIGUSR1")
+}
+
+func TestMaster_Reload_ErrorWhenOldWorkerExitedToo(t *testing.T) {
+	env := newReloadEnv(t)
+	old, oldExited := env.startOld(t)
+	require.NoError(t, old.Process.Kill())
+	require.Eventually(t, isClosed(oldExited), 5*time.Second, 10*time.Millisecond)
+	env.behave("EXIT=1")
+
+	err := env.m.handleReload(context.Background())
+
+	require.ErrorContains(t, err, fmt.Sprintf(
+		"old worker (pid %d) has exited and will be restarted from the configuration files on disk", old.Process.Pid))
+	assert.NotContains(t, err.Error(), "keeps serving")
 }
 
 // fdSender answers the master's FD request the way a worker does.
