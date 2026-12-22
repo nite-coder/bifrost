@@ -668,7 +668,7 @@ func (m *Master) handleReload(ctx context.Context) error {
 
 		switch {
 		case errors.Is(err, errWorkerExited):
-			err = fmt.Errorf("new worker (pid %d) exited before it was ready: %s", newWorkerPID, newCmd.ProcessState)
+			err = exitedBeforeReady(newCmd)
 		case errors.Is(err, errWorkerNotReady):
 			err = fmt.Errorf("new worker (pid %d) was not ready within %s", newWorkerPID, m.readyTimeout)
 		default:
@@ -684,6 +684,12 @@ func (m *Master) handleReload(ctx context.Context) error {
 		m.mu.Unlock()
 		m.stopWorker(ctx, newCmd, newExited)
 		return ErrMasterShuttingDown
+	}
+	select {
+	case <-newExited:
+		m.mu.Unlock()
+		return reloadError(exitedBeforeReady(newCmd), oldWorkerPID, oldExited)
+	default:
 	}
 	m.currentWorker = newCmd
 	m.workerExitCh = newExited
@@ -746,6 +752,11 @@ func (m *Master) refreshListenerFDs(ctx context.Context, workerPID int) {
 	if len(m.listenerFDs) > 0 {
 		slog.WarnContext(ctx, "no listener FDs from old worker, passing the stored ones", "keys", m.listenerKeys)
 	}
+}
+
+// exitedBeforeReady describes a new worker that ended before it could take over. cmd must have been waited for.
+func exitedBeforeReady(cmd *exec.Cmd) error {
+	return fmt.Errorf("new worker (pid %d) exited before it was ready: %s", cmd.Process.Pid, cmd.ProcessState)
 }
 
 // reloadError adds to the cause of a failed reload what happens to the old worker.

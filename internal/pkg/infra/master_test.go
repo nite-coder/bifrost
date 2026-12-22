@@ -856,27 +856,29 @@ func TestMaster_Reload_ReadyThenExitedIsAFailure(t *testing.T) {
 	env := newReloadEnv(t)
 	old, oldExited := env.startOld(t)
 	env.m.readyTimeout = 10 * time.Second
-	env.behave("EXIT=0")
-	var wg sync.WaitGroup
-	env.setOnStart(func(cmd *exec.Cmd) {
-		wg.Go(func() {
-			// Logged once the master has published the exit.
-			assert.Eventually(t, logs.has("worker exited"), 5*time.Second, time.Millisecond)
-			reportReady(env.m, cmd.Process.Pid)
-		})
+	env.readyOnStart()
+	// The new worker dies after its ready report was accepted and before it takes over.
+	logs.onMessage("new worker is ready", func() {
+		env.mu.Lock()
+		newWorker := env.all[len(env.all)-1]
+		env.mu.Unlock()
+		assert.NoError(t, newWorker.Process.Kill())
+		assert.Eventually(t, logs.has("worker exited"), 5*time.Second, time.Millisecond)
 	})
 
 	err := env.m.handleReload(context.Background())
-	wg.Wait()
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "exited before it was ready")
 	assertOldWorkerKept(t, env.m, old, oldExited)
+	assert.False(t, logs.has("hot reload completed")())
 }
 
 // logRecorder keeps the messages logged while it is the default handler.
 type logRecorder struct {
 	messages []string
-	mu       sync.Mutex
+	// on runs on the logging goroutine when its message is logged.
+	on map[string]func()
+	mu sync.Mutex
 }
 
 func (r *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -885,9 +887,19 @@ func (r *logRecorder) WithGroup(string) slog.Handler            { return r }
 
 func (r *logRecorder) Handle(_ context.Context, record slog.Record) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.messages = append(r.messages, record.Message)
+	hook := r.on[record.Message]
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
+}
+
+func (r *logRecorder) onMessage(message string, f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.on = map[string]func(){message: f}
 }
 
 func (r *logRecorder) has(message string) func() bool {
