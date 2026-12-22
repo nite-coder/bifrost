@@ -656,10 +656,12 @@ func newReloadEnv(t *testing.T) *reloadEnv {
 
 	t.Cleanup(func() {
 		env.mu.Lock()
-		for _, cmd := range env.all {
-			_ = cmd.Process.Kill()
-		}
+		all := env.all
 		env.mu.Unlock()
+		for _, cmd := range all {
+			_ = cmd.Process.Kill()
+			assert.Eventually(t, func() bool { return reaped(cmd.Process.Pid) }, 5*time.Second, 10*time.Millisecond)
+		}
 		execCommandContext, startCommand = oldExec, oldStart
 	})
 
