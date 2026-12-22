@@ -107,8 +107,7 @@ http_status() {
     curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$TEST_PORT/alive" || true
 }
 
-# The old Worker was stopped about 30 s after SIGHUP when a reload went on without a ready Worker, so requests are
-# checked for longer than that.
+# The Master waits up to 30 s for a new Worker to be ready, so requests are checked for longer than that.
 REJECTED_WATCH_SECONDS=40
 
 # run_rejected_reload_test breaks the configuration, reloads, repairs it and reloads again.

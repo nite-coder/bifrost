@@ -106,7 +106,7 @@ WantedBy=multi-user.target
 - **Purpose**:
   - **Registration**: Worker reports to Master after startup and initialization.
   - **FD Passing**: During hot reload, the old Worker sends FDs to the Master via this channel.
-  - **Ready Signal**: A Worker that can serve sends "ready" with its PID. The Master only accepts the message that carries the PID of the Worker it is waiting for.
+  - **Ready Signal**: A Worker that can serve sends "ready" with its PID. The Master records the report under that PID, and whoever waits for a Worker looks only for the PID of its own.
 
 ---
 
