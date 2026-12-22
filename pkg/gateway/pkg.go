@@ -267,10 +267,9 @@ func Run(mainOptions config.Options) (err error) {
 	return nil
 }
 
-// sameOptions reports whether two loaded configurations are identical. RoutesMap is left out: it is the parse tree of
-// the main file's routes, with their line numbers and comments, and Routes holds what it says.
+// sameOptions reports whether two loaded configurations are identical. The structs are compared, not an encoding of
+// them: encodings leave out the fields tagged "-", routes among them.
 func sameOptions(a, b config.Options) bool {
-	a.RoutesMap, b.RoutesMap = nil, nil
 	return reflect.DeepEqual(a, b)
 }
 

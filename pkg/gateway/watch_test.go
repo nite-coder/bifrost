@@ -352,11 +352,8 @@ func TestSameOptions(t *testing.T) {
 
 // A field the comparison cannot see is a change the watch silently drops.
 func TestSameOptions_SeesEveryField(t *testing.T) {
-	// RoutesMap is the parse tree behind Routes, with line numbers and comments.
-	skipped := map[string]bool{"RoutesMap": true}
-
 	for field := range reflect.TypeFor[config.Options]().Fields() {
-		if !field.IsExported() || skipped[field.Name] {
+		if !field.IsExported() {
 			continue
 		}
 		t.Run(field.Name, func(t *testing.T) {
