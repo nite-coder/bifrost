@@ -10,14 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Added
 
 - Add active health checks for upstream endpoints, with fail open when every endpoint is unhealthy and validation of the check's `path`, `method` and `port` ([#150](https://github.com/nite-coder/bifrost/pull/150) by [0x5487](https://github.com/0x5487))
-- Add Brotli to the `compression` middleware, chosen by the `q` values of `Accept-Encoding`, with the new params `brotli_level` and `min_length` ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
+- Add Brotli to the `compression` middleware, chosen by the `q` values of `Accept-Encoding`, with the new params `brotli_level` and `min_length` ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
 
 ## Fixed
 
-- Fix `compression` middleware overwriting `Vary`, compressing for clients that refuse an encoding with `q=0`, and changing `HEAD`, `204`, `206`, `304`, `no-transform`, tiny, binary and `text/event-stream` responses ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
-- Fix `compression` middleware reading a stream of unknown length into memory and holding it back until its end; bodies above 8 MiB are no longer compressed ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
-- Fix `compression` middleware answering with an empty complete body when the upstream connection breaks in the middle of a body ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
-- Fix `compression` middleware not matching `excluded_paths` when the request has a query ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
+- Fix `compression` middleware overwriting `Vary`, compressing for clients that refuse an encoding with `q=0`, and changing `HEAD`, `204`, `206`, `304`, `no-transform`, tiny, binary and `text/event-stream` responses ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
+- Fix `compression` middleware reading a stream of unknown length into memory and holding it back until its end; bodies above 8 MiB are no longer compressed ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
+- Fix `compression` middleware answering with an empty complete body when the upstream connection breaks in the middle of a body ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
+- Fix `compression` middleware not matching `excluded_paths` when the request has a query ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
 - Fix hot reload stopping the only working worker when the new worker exits or is not ready in time; the old worker keeps serving and the error is logged ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
 - Fix a change of routes alone not being applied by the file watcher although the log reported a successful reload; a save that changes nothing is now logged as skipped ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
 - Fix the master staying up without a worker after a worker restart that could not be started, and serve signals while it waits to restart ([#155](https://github.com/nite-coder/bifrost/pull/155) by [0x5487](https://github.com/0x5487))
@@ -37,8 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Changed
 
-- **Breaking:** `compression.NewMiddleware` returns an error, and a `level` outside 1 to 9 is rejected when the configuration is loaded ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
-- `compression` middleware compresses only text, JSON, JavaScript, XML and SVG bodies of at least `min_length` bytes, 1024 by default ([#N](https://github.com/nite-coder/bifrost/pull/N) by [0x5487](https://github.com/0x5487))
+- **Breaking:** `compression.NewMiddleware` returns an error, and a `level` outside 1 to 9 is rejected when the configuration is loaded ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
+- `compression` middleware compresses only text, JSON, JavaScript, XML and SVG bodies of at least `min_length` bytes, 1024 by default ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
 - Reduce request-path allocations by pre-parsing directive templates once (`variable.Template`), adding `variable.AppendString`, rendering `accesslog`, `ratelimit`, `setvars`, `addprefix`, and `replacepath` into `bytebufferpool` buffers (with `BufferedLogger.WriteBytes`), reading metrics labels once via `GetMetricWithLabelValues` without map allocations, and packing `RequestOriginal` bytes into one backing slice ([#154](https://github.com/nite-coder/bifrost/pull/154) by [0x5487](https://github.com/0x5487))
 - **Breaking:** replace `gopkg.in/yaml.v3` with `go.yaml.in/yaml/v4`; `config.Options.RoutesMap` and `UnmarshalYAML` take a v4 node, so importers decoding bifrost config types must use `go.yaml.in/yaml/v4`, and YAML error messages follow v4's wording ([#151](https://github.com/nite-coder/bifrost/pull/151) by [0x5487](https://github.com/0x5487))
 - Bump all packages and drop Go v1.25 support ([#146](https://github.com/nite-coder/bifrost/pull/146) by [0x5487](https://github.com/0x5487))
