@@ -32,6 +32,7 @@ func TestNegotiation(t *testing.T) {
 		{name: "name that only contains gzip", acceptEncoding: []string{"notgzip"}},
 		{name: "mixed case", acceptEncoding: []string{"GZip;Q=0.5, BR ; q=0.8"}, want: "br"},
 		{name: "invalid q is not an acceptance", acceptEncoding: []string{"br;q=high, gzip;q=NaN"}},
+		{name: "q above 1 is not an acceptance", acceptEncoding: []string{"br;q=2, gzip;q=0.5"}, want: "gzip"},
 		{name: "several header lines", acceptEncoding: []string{"gzip;q=0.5", "br"}, want: "br"},
 	}
 

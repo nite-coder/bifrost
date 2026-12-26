@@ -53,6 +53,28 @@ func TestWeakETagIsKept(t *testing.T) {
 	assert.Equal(t, `W/"v1"`, c.Response.Header.Get("ETag"))
 }
 
+func TestEveryStrongETagIsWeakened(t *testing.T) {
+	c := serve(t, nil, acceptEncoding("br"), func(c *app.RequestContext) {
+		c.Response.Header.DisableNormalizing()
+		c.Data(200, "application/json", jsonBody(4096))
+		c.Response.Header.Add("ETag", `"v1"`)
+		c.Response.Header.Add("etag", `"v2"`)
+		c.Response.Header.Add("ETag", `"v3"`)
+		c.Response.Header.Add("ETAG", `W/"v4"`)
+	})
+
+	assert.Equal(t, []string{`W/"v1"`, `W/"v2"`, `W/"v3"`, `W/"v4"`}, headerValues(&c.Response, "ETag"))
+}
+
+func TestBrotliWindowIs256KiB(t *testing.T) {
+	c := serve(t, nil, acceptEncoding("br"), func(c *app.RequestContext) {
+		c.Data(200, "application/json", jsonBody(100_000))
+	})
+
+	const windowBits18 = 0b0011
+	assert.Equal(t, byte(windowBits18), c.Response.Body()[0]&0b1111)
+}
+
 func TestTruncatedStreamStaysTruncated(t *testing.T) {
 	partial := jsonBody(4096)
 	c := serve(t, nil, acceptEncoding("br, gzip"), func(c *app.RequestContext) {

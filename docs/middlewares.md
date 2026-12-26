@@ -122,7 +122,9 @@ A response is compressed only when all of these hold:
 * The content type is `text/*` except `text/event-stream`, `application/json`, `application/javascript`, `application/xml`, or ends in `+json` or `+xml` (which includes `image/svg+xml`).
 * There is no `Content-Encoding`, and `Cache-Control` does not contain `no-transform`.
 
-On a compressed response `Content-Length` is updated, a strong `ETag` becomes weak (`W/`), and `Accept-Ranges` is removed. `Accept-Encoding` is added to `Vary`, also when the response was not compressed only because the client does not accept an encoding.
+On a compressed response `Content-Length` is updated, a strong `ETag` becomes weak (`W/`), and `Accept-Ranges` is removed. `Accept-Encoding` is added to `Vary`, also when the response was not compressed only because the client does not accept an encoding. A `304` also gets it, unless it has a `Content-Encoding` or `no-transform`; nothing else in a `304` changes.
+
+Brotli uses a 256 KiB window, which keeps the memory of concurrent compressions low.
 
 ### Coraza
 

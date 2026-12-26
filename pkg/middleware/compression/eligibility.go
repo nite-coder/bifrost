@@ -14,21 +14,22 @@ func (m *Middleware) isResponseEligible(resp *protocol.Response) bool {
 	switch status := resp.StatusCode(); {
 	case status < http.StatusOK,
 		status == http.StatusNoContent,
-		status == http.StatusPartialContent,
-		status == http.StatusNotModified:
+		status == http.StatusPartialContent:
 		return false
 	default:
 	}
 
-	// A hijacked writer sends the body itself, possibly already.
-	if resp.GetHijackWriter() != nil {
-		return false
-	}
-
 	length := bodyLength(resp)
 	return length > 0 && length >= m.minLength && length <= maxLength &&
-		len(resp.Header.ContentEncoding()) == 0 &&
 		isCompressible(cast.B2S(resp.Header.ContentType())) &&
+		allowsCompression(resp)
+}
+
+// allowsCompression makes the checks that need neither a body nor a content type.
+func allowsCompression(resp *protocol.Response) bool {
+	// A hijacked writer sends the response itself, possibly already.
+	return resp.GetHijackWriter() == nil &&
+		len(resp.Header.ContentEncoding()) == 0 &&
 		!hasToken(&resp.Header, "Cache-Control", "no-transform")
 }
 

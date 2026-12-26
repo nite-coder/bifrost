@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/andybalholm/brotli"
@@ -88,6 +89,14 @@ func (m *Middleware) ServeHTTP(ctx context.Context, c *app.RequestContext) {
 	c.Next(ctx)
 
 	resp := &c.Response
+	if resp.StatusCode() == http.StatusNotModified {
+		// A 304 repeats the Vary of the 200 it stands for (RFC 9110, section 15.4.5). It has no body
+		// and often no content type, so those cannot decide here.
+		if allowsCompression(resp) {
+			addVaryAcceptEncoding(&resp.Header)
+		}
+		return
+	}
 	if !m.isResponseEligible(resp) {
 		return
 	}

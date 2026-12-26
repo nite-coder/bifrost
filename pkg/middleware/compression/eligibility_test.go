@@ -37,8 +37,6 @@ func TestLeavesResponseUnchanged(t *testing.T) {
 		{name: "101", handler: respond(101, "application/json", 4096)},
 		{name: "204", handler: respond(204, "application/json", 4096)},
 		{name: "206", handler: respond(206, "application/json", 4096)},
-		{name: "304", handler: respond(304, "application/json", 0)},
-		{name: "304 with a body", handler: respond(304, "application/json", 4096)},
 		{name: "empty body", handler: respond(200, "application/json", 0)},
 		{
 			name:    "empty body with min_length 0",
@@ -70,6 +68,11 @@ func TestLeavesResponseUnchanged(t *testing.T) {
 		{
 			name:    "excluded path",
 			params:  map[string]any{"excluded_paths": []string{"/data"}},
+			handler: respond(200, "application/json", 4096),
+		},
+		{
+			name:    "excluded path in another case",
+			params:  map[string]any{"excluded_paths": []string{"/Data"}},
 			handler: respond(200, "application/json", 4096),
 		},
 		{
@@ -272,6 +275,67 @@ func TestVary(t *testing.T) {
 			assert.Equal(t, tt.want, headerValues(&c.Response, "Vary"))
 		})
 	}
+}
+
+func TestNotModified(t *testing.T) {
+	tests := []struct {
+		name           string
+		params         map[string]any
+		acceptEncoding string
+		header         map[string]string
+		body           []byte
+		want           []string
+	}{
+		{name: "client accepts", acceptEncoding: "br", want: []string{"Accept-Encoding"}},
+		{name: "client does not accept", acceptEncoding: "identity", want: []string{"Accept-Encoding"}},
+		{
+			name:           "keeps other values",
+			acceptEncoding: "br",
+			header:         map[string]string{"Vary": "Origin"},
+			want:           []string{"Origin", "Accept-Encoding"},
+		},
+		{
+			name:           "not repeated",
+			acceptEncoding: "br",
+			header:         map[string]string{"Vary": "accept-encoding"},
+			want:           []string{"accept-encoding"},
+		},
+		{name: "body set by a handler", acceptEncoding: "br", body: jsonBody(4096), want: []string{"Accept-Encoding"}},
+		{name: "no-transform", acceptEncoding: "br", header: map[string]string{"Cache-Control": "no-transform"}},
+		{name: "Content-Encoding", acceptEncoding: "br", header: map[string]string{"Content-Encoding": "zstd"}},
+		{name: "excluded path", params: map[string]any{"excluded_paths": []string{"/data"}}, acceptEncoding: "br"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var header string
+			c := serve(t, tt.params, acceptEncoding(tt.acceptEncoding), func(c *app.RequestContext) {
+				c.Response.Header.SetNoDefaultContentType(true)
+				c.SetStatusCode(304)
+				c.Response.Header.Set("ETag", `"v1"`)
+				c.Response.Header.Set("Accept-Ranges", "bytes")
+				for key, value := range tt.header {
+					c.Response.Header.Set(key, value)
+				}
+				c.Response.SetBody(tt.body)
+				header = headerWithoutVary(&c.Response)
+			})
+
+			assert.Equal(t, tt.want, headerValues(&c.Response, "Vary"))
+			assert.Equal(t, header, headerWithoutVary(&c.Response))
+			assert.True(t, bytes.Equal(tt.body, c.Response.Body()), "body changed")
+		})
+	}
+}
+
+func headerWithoutVary(response *protocol.Response) string {
+	var lines []string
+	for line := range strings.Lines(string(response.Header.Header())) {
+		if !strings.HasPrefix(line, "Vary:") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "")
 }
 
 func headerValues(response *protocol.Response, name string) []string {

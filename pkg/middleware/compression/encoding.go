@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/andybalholm/brotli"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/valyala/bytebufferpool"
 )
+
+// brotliWindowBits gives a 256 KiB window. The default of 4 MiB makes every writer hold several
+// times more memory and hardly shrinks bodies of the size this middleware compresses.
+const brotliWindowBits = 18
 
 type compressor interface {
 	io.WriteCloser
@@ -39,7 +44,7 @@ var (
 		return w
 	})
 	brotliWriters = newWriterPools(brotli.BestCompression, func(level int) compressor {
-		return brotli.NewWriterLevel(io.Discard, level)
+		return brotli.NewWriterOptions(io.Discard, brotli.WriterOptions{Quality: level, LGWin: brotliWindowBits})
 	})
 )
 
@@ -83,7 +88,7 @@ func (e *encoding) compress(resp *protocol.Response) bool {
 	resp.SetBody(compressed.B)
 	resp.Header.SetContentLength(compressed.Len())
 	resp.Header.SetContentEncoding(e.name)
-	weakenETag(&resp.Header)
+	weakenETags(&resp.Header)
 	deleteHeader(&resp.Header, "Accept-Ranges")
 	return true
 }
@@ -98,15 +103,20 @@ func (e *encoding) encode(dst *bytebufferpool.ByteBuffer, body []byte) {
 	_ = w.Close()
 }
 
-func weakenETag(header *protocol.ResponseHeader) {
-	var name, weak string
+func weakenETags(header *protocol.ResponseHeader) {
+	type field struct{ name, value string }
+	var etags []field
 	visitHeader(header, "ETag", func(key, value []byte) {
-		if bytes.HasPrefix(value, []byte(`"`)) {
-			name, weak = string(key), "W/"+string(value)
+		etag := field{name: string(key), value: string(value)}
+		if strings.HasPrefix(etag.value, `"`) {
+			etag.value = "W/" + etag.value
 		}
+		etags = append(etags, etag)
 	})
-	if name != "" {
-		header.Set(name, weak)
+
+	deleteHeader(header, "ETag")
+	for _, etag := range etags {
+		header.Add(etag.name, etag.value)
 	}
 }
 
