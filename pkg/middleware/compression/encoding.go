@@ -16,6 +16,10 @@ import (
 // times more memory and hardly shrinks bodies of the size this middleware compresses.
 const brotliWindowBits = 18
 
+// brotliLevelOffset makes the default level mean Brotli 4, a usual choice for responses that are
+// compressed while they are served.
+const brotliLevelOffset = 2
+
 type compressor interface {
 	io.WriteCloser
 	Reset(dst io.Writer)
@@ -39,17 +43,28 @@ func (p *writerPool) get() compressor {
 }
 
 var (
-	gzipWriters = newWriterPools(gzip.BestCompression, func(level int) compressor {
+	brotliWriters = newWriterPools(func(level int) compressor {
+		return brotli.NewWriterOptions(io.Discard, brotli.WriterOptions{
+			Quality: max(level-brotliLevelOffset, brotli.BestSpeed),
+			LGWin:   brotliWindowBits,
+		})
+	})
+	gzipWriters = newWriterPools(func(level int) compressor {
 		w, _ := gzip.NewWriterLevel(io.Discard, level)
 		return w
 	})
-	brotliWriters = newWriterPools(brotli.BestCompression, func(level int) compressor {
-		return brotli.NewWriterOptions(io.Discard, brotli.WriterOptions{Quality: level, LGWin: brotliWindowBits})
-	})
 )
 
-// newWriterPools returns one pool for each level from 0 to maxLevel, indexed by level.
-func newWriterPools(maxLevel int, newWriter func(level int) compressor) []*writerPool {
+func encodingsAt(level int) []encoding {
+	return []encoding{
+		{name: "br", writers: brotliWriters[level]},
+		{name: "gzip", writers: gzipWriters[level]},
+	}
+}
+
+// newWriterPools returns one pool for each value of the level param, indexed by it. newWriter
+// translates that value to the scale of its encoding.
+func newWriterPools(newWriter func(level int) compressor) []*writerPool {
 	pools := make([]*writerPool, maxLevel+1)
 	for level := range pools {
 		pools[level] = &writerPool{newWriter: func() compressor { return newWriter(level) }}

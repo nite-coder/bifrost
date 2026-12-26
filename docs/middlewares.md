@@ -98,7 +98,6 @@ routes:
       - type: compression
         params:
           level: 6
-          brotli_level: 4
           min_length: 1024
           excluded_paths: ["/excluded"]
 ```
@@ -107,12 +106,13 @@ params:
 
 | Field          | Type       | Default | Description                                                                                              |
 | -------------- | ---------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| level          | `int`      | 6       | gzip level from 1 (fastest) to 9 (best compression); 0 is the same as not set                            |
-| brotli_level   | `int`      | 4       | Brotli level from 0 (fastest) to 11 (best compression)                                                   |
+| level          | `int`      | 6       | Level for every encoding, from 1 (fastest) to 9 (best compression); 0 is the same as not set             |
 | min_length     | `int`      | 1024    | Smallest body, in bytes, that is compressed; at most 8388608                                             |
 | excluded_paths | `[]string` |         | Paths that should not be compressed. The whole path must match, ignoring case; the query is not compared |
 
 A value outside its range is an error when the configuration is loaded.
+
+gzip uses `level` as it is, and Brotli uses its own level `level - 2`, but not below 0, so the default of 6 is gzip level 6 and Brotli level 4.
 
 A response is compressed only when all of these hold:
 
