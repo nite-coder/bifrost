@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Added
 
 - Add active health checks for upstream endpoints, with fail open when every endpoint is unhealthy and validation of the check's `path`, `method` and `port` ([#150](https://github.com/nite-coder/bifrost/pull/150) by [0x5487](https://github.com/0x5487))
-- Add Brotli to the `compression` middleware, chosen by the `q` values of `Accept-Encoding`, with the new params `brotli_level` and `min_length` ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
+- Add Brotli to the `compression` middleware, chosen by the `q` values of `Accept-Encoding`, with the new param `min_length` ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
+- Add one `level` for every encoding of the `compression` middleware: gzip uses `level` and Brotli uses `level - 2`, not below 0 ([#157](https://github.com/nite-coder/bifrost/pull/157) by [0x5487](https://github.com/0x5487))
 
 ## Fixed
 

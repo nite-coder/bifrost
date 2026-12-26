@@ -2,11 +2,14 @@ package compression
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 
+	"github.com/andybalholm/brotli"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/stretchr/testify/assert"
@@ -201,8 +204,6 @@ func TestRejectsInvalidOptions(t *testing.T) {
 	}{
 		{name: "level below range", params: map[string]any{"level": -1}},
 		{name: "level above range", params: map[string]any{"level": 10}},
-		{name: "brotli_level below range", params: map[string]any{"brotli_level": -1}},
-		{name: "brotli_level above range", params: map[string]any{"brotli_level": 12}},
 		{name: "min_length below range", params: map[string]any{"min_length": -1}},
 		{name: "min_length above range", params: map[string]any{"min_length": 8<<20 + 1}},
 	}
@@ -218,8 +219,8 @@ func TestRejectsInvalidOptions(t *testing.T) {
 
 func TestAcceptsOptionBounds(t *testing.T) {
 	for _, params := range []map[string]any{
-		{"level": 1, "brotli_level": 0, "min_length": 0},
-		{"level": 9, "brotli_level": 11, "min_length": 4096},
+		{"level": 1, "min_length": 0},
+		{"level": 9, "min_length": 4096},
 	} {
 		for _, encoding := range []string{"br", "gzip"} {
 			c := serve(t, params, acceptEncoding(encoding), func(c *app.RequestContext) {
@@ -232,20 +233,54 @@ func TestAcceptsOptionBounds(t *testing.T) {
 	}
 }
 
-func TestLevelsAreUsed(t *testing.T) {
-	want := []byte(strings.Repeat("The quick brown fox jumps over the lazy dog, then 0123456789 more.\n", 40) +
-		strings.Repeat("Pack my box with five dozen liquor jugs; the quick brown fox again.\n", 40))
-	size := func(encoding string, params map[string]any) int {
-		c := serve(t, params, acceptEncoding(encoding), func(c *app.RequestContext) {
-			c.Data(200, "text/plain", want)
-		})
-		return len(c.Response.Body())
+func TestLevelServesEveryEncoding(t *testing.T) {
+	var records strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&records, "record %d: %x\n", i, i*i*2654435761)
+	}
+	body := []byte(records.String())
+
+	tests := []struct {
+		params      map[string]any
+		name        string
+		brotliLevel int
+		gzipLevel   int
+	}{
+		{name: "not set", params: nil, brotliLevel: 4, gzipLevel: 6},
+		{name: "0", params: map[string]any{"level": 0}, brotliLevel: 4, gzipLevel: 6},
+		{name: "1", params: map[string]any{"level": 1}, brotliLevel: 0, gzipLevel: 1},
+		{name: "2", params: map[string]any{"level": 2}, brotliLevel: 0, gzipLevel: 2},
+		{name: "3", params: map[string]any{"level": 3}, brotliLevel: 1, gzipLevel: 3},
+		{name: "6", params: map[string]any{"level": 6}, brotliLevel: 4, gzipLevel: 6},
+		{name: "9", params: map[string]any{"level": 9}, brotliLevel: 7, gzipLevel: 9},
 	}
 
-	assert.Less(t, size("gzip", map[string]any{"level": 9}), size("gzip", map[string]any{"level": 1}))
-	assert.Less(t, size("br", map[string]any{"brotli_level": 11}), size("br", map[string]any{"brotli_level": 0}))
-	assert.Equal(t, size("gzip", map[string]any{"level": 6}), size("gzip", nil))
-	assert.Equal(t, size("br", map[string]any{"brotli_level": 4}), size("br", nil))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			respond := func(c *app.RequestContext) { c.Data(200, "text/plain", body) }
+
+			var wantBrotli bytes.Buffer
+			compressAll(t, brotli.NewWriterOptions(
+				&wantBrotli, brotli.WriterOptions{Quality: tt.brotliLevel, LGWin: 18},
+			), body)
+			got := serve(t, tt.params, acceptEncoding("br"), respond).Response.Body()
+			assert.True(t, bytes.Equal(wantBrotli.Bytes(), got), "not the bytes of Brotli level %d", tt.brotliLevel)
+
+			var wantGzip bytes.Buffer
+			gzipWriter, err := gzip.NewWriterLevel(&wantGzip, tt.gzipLevel)
+			require.NoError(t, err)
+			compressAll(t, gzipWriter, body)
+			got = serve(t, tt.params, acceptEncoding("gzip"), respond).Response.Body()
+			assert.True(t, bytes.Equal(wantGzip.Bytes(), got), "not the bytes of gzip level %d", tt.gzipLevel)
+		})
+	}
+}
+
+func compressAll(t *testing.T, w io.WriteCloser, body []byte) {
+	t.Helper()
+	_, err := w.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
 }
 
 func newHandler(t *testing.T, params map[string]any) app.HandlerFunc {

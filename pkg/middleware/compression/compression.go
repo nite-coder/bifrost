@@ -1,13 +1,11 @@
 package compression
 
 import (
-	"compress/gzip"
 	"context"
 	"fmt"
 	"net/http"
 	"strings"
 
-	"github.com/andybalholm/brotli"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/nite-coder/blackbear/pkg/cast"
@@ -17,19 +15,18 @@ import (
 )
 
 const (
-	defaultGzipLevel   = 6
-	defaultBrotliLevel = 4
-	defaultMinLength   = 1024
-	maxLength          = 8 << 20
+	minLevel         = 1
+	maxLevel         = 9
+	defaultLevel     = 6
+	defaultMinLength = 1024
+	maxLength        = 8 << 20
 )
 
 // Options defines the configuration for the compression middleware.
 type Options struct {
-	// BrotliLevel is a pointer because 0 is a valid Brotli level; nil means the default.
-	BrotliLevel *int `mapstructure:"brotli_level"`
 	// MinLength is the smallest body, in bytes, that is compressed; nil means the default.
 	MinLength *int `mapstructure:"min_length"`
-	// Level is the gzip level; 0 means the default.
+	// Level is translated to the scale of each encoding; 0 means the default.
 	Level         int      `mapstructure:"level"`
 	ExcludedPaths []string `mapstructure:"excluded_paths"`
 }
@@ -44,35 +41,24 @@ type Middleware struct {
 
 // NewMiddleware creates a new CompressionMiddleware instance.
 func NewMiddleware(options Options) (*Middleware, error) {
-	gzipLevel := options.Level
-	if gzipLevel == 0 {
-		gzipLevel = defaultGzipLevel
+	level := options.Level
+	if level == 0 {
+		level = defaultLevel
 	}
-	if gzipLevel < gzip.BestSpeed || gzipLevel > gzip.BestCompression {
-		return nil, fmt.Errorf(
-			"compression: level must be between %d and %d, got %d",
-			gzip.BestSpeed, gzip.BestCompression, gzipLevel,
-		)
+	if level < minLevel || level > maxLevel {
+		return nil, fmt.Errorf("compression: level must be between %d and %d, got %d", minLevel, maxLevel, level)
 	}
 
-	brotliLevel := valueOr(options.BrotliLevel, defaultBrotliLevel)
-	if brotliLevel < brotli.BestSpeed || brotliLevel > brotli.BestCompression {
-		return nil, fmt.Errorf(
-			"compression: brotli_level must be between %d and %d, got %d",
-			brotli.BestSpeed, brotli.BestCompression, brotliLevel,
-		)
+	minLength := defaultMinLength
+	if options.MinLength != nil {
+		minLength = *options.MinLength
 	}
-
-	minLength := valueOr(options.MinLength, defaultMinLength)
 	if minLength < 0 || minLength > maxLength {
 		return nil, fmt.Errorf("compression: min_length must be between 0 and %d, got %d", maxLength, minLength)
 	}
 
 	return &Middleware{
-		encodings: []encoding{
-			{name: "br", writers: brotliWriters[brotliLevel]},
-			{name: "gzip", writers: gzipWriters[gzipLevel]},
-		},
+		encodings:     encodingsAt(level),
 		excludedPaths: options.ExcludedPaths,
 		minLength:     minLength,
 	}, nil
@@ -122,13 +108,6 @@ func (m *Middleware) isRequestEligible(req *protocol.Request) bool {
 	}
 
 	return true
-}
-
-func valueOr(value *int, fallback int) int {
-	if value == nil {
-		return fallback
-	}
-	return *value
 }
 
 // Init registers the compression middleware.
