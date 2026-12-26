@@ -14,7 +14,7 @@ Currently supported middlewares are below.
 
 * [AddPrefix](#addprefix): Add a prefix to the request path.
 * [Buffering](#buffering): Buffer the request body and enforce maximum size.
-* [Compression](#compression): Compress the response body using gzip.
+* [Compression](#compression): Compress the response body using Brotli or gzip.
 * [Coraza](#coraza): A Web application firewall.
 * [Cors](#cors): A Middleware for Cross-Origin Resource Sharing.
 * [IPRestriction](#iprestriction): Control client IP address that can access the service.
@@ -84,7 +84,9 @@ params:
 
 ### Compression
 
-Compresses the response body using gzip. This middleware is useful for reducing the size of the response payload, improving load times, and saving bandwidth.
+Compresses the response body using Brotli or gzip. This middleware is useful for reducing the size of the response payload, improving load times, and saving bandwidth. It can be applied to a whole server: responses that should not be compressed pass through unchanged.
+
+The encoding is chosen from the request's `Accept-Encoding` header: the highest `q` wins, Brotli wins a tie, `q=0` refuses an encoding, and `*` stands for the encodings that are not listed. Without the header the response is not compressed.
 
 ```yaml
 routes:
@@ -96,15 +98,31 @@ routes:
       - type: compression
         params:
           level: 6
+          brotli_level: 4
+          min_length: 1024
           excluded_paths: ["/excluded"]
 ```
 
 params:
 
-| Field          | Type       | Default | Description                                                |
-| -------------- | ---------- | ------- | ---------------------------------------------------------- |
-| level          | `int`      | 6       | Compression level from 1 (fastest) to 9 (best compression) |
-| excluded_paths | `[]string` |         | Paths that should not be compressed                        |
+| Field          | Type       | Default | Description                                                                                              |
+| -------------- | ---------- | ------- | -------------------------------------------------------------------------------------------------------- |
+| level          | `int`      | 6       | gzip level from 1 (fastest) to 9 (best compression); 0 is the same as not set                            |
+| brotli_level   | `int`      | 4       | Brotli level from 0 (fastest) to 11 (best compression)                                                   |
+| min_length     | `int`      | 1024    | Smallest body, in bytes, that is compressed; at most 8388608                                             |
+| excluded_paths | `[]string` |         | Paths that should not be compressed. The whole path must match, ignoring case; the query is not compared |
+
+A value outside its range is an error when the configuration is loaded.
+
+A response is compressed only when all of these hold:
+
+* The status is 200 or above, and not `204`, `206` or `304`.
+* The request is not `HEAD`, not a connection upgrade, and does not ask for `text/event-stream`.
+* The body length is known and is between `min_length` and 8 MiB. A body of known length is read completely before it is sent; a stream of unknown length is forwarded as it arrives.
+* The content type is `text/*` except `text/event-stream`, `application/json`, `application/javascript`, `application/xml`, or ends in `+json` or `+xml` (which includes `image/svg+xml`).
+* There is no `Content-Encoding`, and `Cache-Control` does not contain `no-transform`.
+
+On a compressed response `Content-Length` is updated, a strong `ETag` becomes weak (`W/`), and `Accept-Ranges` is removed. `Accept-Encoding` is added to `Vary`, also when the response was not compressed only because the client does not accept an encoding.
 
 ### Coraza
 

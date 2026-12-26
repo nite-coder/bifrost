@@ -8,6 +8,7 @@ tool (
 )
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/bytedance/sonic v1.15.5
 	github.com/cloudwego/gjson v0.1.1
 	github.com/cloudwego/gopkg v0.2.1
