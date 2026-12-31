@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## unrelease
 
+
+## [0.12.0] (2026-12-31)
+
 ## Added
 
 - Add active health checks for upstream endpoints, with fail open when every endpoint is unhealthy and validation of the check's `path`, `method` and `port` ([#150](https://github.com/nite-coder/bifrost/pull/150) by [0x5487](https://github.com/0x5487))
