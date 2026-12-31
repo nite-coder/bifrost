@@ -332,6 +332,8 @@ The ranges above are an example, use the ones your load balancer connects from. 
 * Do not list a header that your proxies do not write or remove, because the client can send it. `X-Real-IP` is in the default list.
 * If neither setting is present, only the first line of each header is read and every peer is trusted. Do not use the client IP for access control in that case.
 
+The upstream receives one `X-Forwarded-For` line: all lines of the request joined in the order they arrived, followed by the address of the peer. A single empty header is forwarded as it is.
+
 ## routes
 
 Routing configuration, controlling request path forwarding rules to a specified `service`. Supports middlewares. Route names must be unique. Details in the [Routing Guide](./routes.md)

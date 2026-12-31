@@ -20,7 +20,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/google/uuid"
 	"github.com/nite-coder/blackbear/pkg/cast"
-	"github.com/valyala/bytebufferpool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -236,18 +235,7 @@ func (p *Proxy) ServeHTTP(ctx context.Context, c *app.RequestContext) {
 	var ip string
 	ip, _, err = net.SplitHostPort(c.RemoteAddr().String())
 	if err == nil {
-		tmp := outReq.Header.Peek("X-Forwarded-For")
-		if len(tmp) > 0 {
-			buf := bytebufferpool.Get()
-			defer bytebufferpool.Put(buf)
-			_, _ = buf.Write(tmp)
-			_, _ = buf.WriteString(", ")
-			_, _ = buf.WriteString(ip)
-			ip = buf.String()
-		}
-		if tmp == nil || string(tmp) != "" {
-			outReq.Header.Set("X-Forwarded-For", ip)
-		}
+		appendForwardedFor(&outReq.Header, ip)
 	}
 	// After stripping all the hop-by-hop connection headers above, add back any
 	// necessary for protocol upgrades, such as for websockets.
