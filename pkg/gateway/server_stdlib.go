@@ -93,6 +93,8 @@ type HertzBridge struct {
 	tracerCtl  *tracerController
 	traceLevel stats.Level
 
+	resolveClientIP clientIPResolver
+
 	// ctxPool is per-bridge so each pool entry can carry a correctly
 	// configured TraceInfo when tracers are active.
 	ctxPool sync.Pool
@@ -138,6 +140,11 @@ func (b *HertzBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("failed to copy request"))
 		return
+	}
+
+	if b.resolveClientIP != nil {
+		clientIP := b.resolveClientIP("tcp", r.RemoteAddr, &c.Request.Header)
+		c.SetClientIPFunc(func(*app.RequestContext) string { return clientIP })
 	}
 
 	// Start Hertz tracer pipeline (records HTTPStart, calls tracer.Start).
@@ -230,6 +237,16 @@ func NewStdlibServer(
 	tlsConfig *tls.Config,
 	tracers []tracer.Tracer,
 ) *http.Server {
+	return newStdlibServerWithClientIP(h, options, tlsConfig, tracers, nil)
+}
+
+func newStdlibServerWithClientIP(
+	h *server.Hertz,
+	options *config.ServerOptions,
+	tlsConfig *tls.Config,
+	tracers []tracer.Tracer,
+	resolveClientIP clientIPResolver,
+) *http.Server {
 	protocols := &http.Protocols{}
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
@@ -239,8 +256,11 @@ func NewStdlibServer(
 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 	}
 
+	bridge := newHertzBridge(h, tracers)
+	bridge.resolveClientIP = resolveClientIP
+
 	srv := &http.Server{
-		Handler:      newHertzBridge(h, tracers),
+		Handler:      bridge,
 		ReadTimeout:  options.Timeout.Read,
 		WriteTimeout: options.Timeout.Write,
 		IdleTimeout:  options.Timeout.Idle,

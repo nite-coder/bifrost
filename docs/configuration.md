@@ -334,6 +334,8 @@ The ranges above are an example, use the ones your load balancer connects from. 
 
 The upstream receives one `X-Forwarded-For` line: all lines of the request joined in the order they arrived, followed by the address of the peer. A single empty header is forwarded as it is.
 
+With `http2: true` the client IP follows the rules above, but the address of the connection is not available to the rest of bifrost: `$network.peer.address` and the peer address added to `X-Forwarded-For` for the upstream are `0.0.0.0`. An upstream must not rely on the last address of that header from such a server. If neither setting is present, the client IP of a request without these headers is `0.0.0.0` as well.
+
 ## routes
 
 Routing configuration, controlling request path forwarding rules to a specified `service`. Supports middlewares. Route names must be unique. Details in the [Routing Guide](./routes.md)

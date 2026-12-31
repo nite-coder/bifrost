@@ -279,25 +279,16 @@ func newHTTPServer(
 	}
 	httpServer.options = &serverOptions
 	h := server.New(hzOpts...)
+	var resolveClientIP clientIPResolver
 	if len(serverOptions.RemoteIPHeaders) > 0 || len(serverOptions.TrustedCIDRS) > 0 {
-		headerNames := []string{"X-Forwarded-For", "X-Real-IP"}
-		if len(serverOptions.RemoteIPHeaders) > 0 {
-			headerNames = serverOptions.RemoteIPHeaders
+		resolveClientIP, err = clientIPResolverFromOptions(serverOptions)
+		if err != nil {
+			return nil, err
 		}
-		trustedCIDRs := defaultTrustedCIDRs
-		if len(serverOptions.TrustedCIDRS) > 0 {
-			trustedCIDRs = make([]*net.IPNet, len(serverOptions.TrustedCIDRS))
-			for i, ip := range serverOptions.TrustedCIDRS {
-				_, trustedCIDRs[i], err = net.ParseCIDR(ip)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-		h.SetClientIPFunc(newClientIPFunc(headerNames, trustedCIDRs))
+		h.SetClientIPFunc(resolveClientIP.fromConnection)
 	}
 	if serverOptions.HTTP2 {
-		httpServer.stdlibServer = NewStdlibServer(h, &serverOptions, tlsConfig, tracers)
+		httpServer.stdlibServer = newStdlibServerWithClientIP(h, &serverOptions, tlsConfig, tracers, resolveClientIP)
 	}
 	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
 		for _, tracer := range tracers {
