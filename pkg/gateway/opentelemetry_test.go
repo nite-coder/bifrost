@@ -31,6 +31,7 @@ func TestTracer(t *testing.T) {
 	tracer, err := initTracerProvider(options)
 	require.NoError(t, err)
 	assert.NotNil(t, tracer)
+	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
 }
 
 func TestTracingMiddleware(t *testing.T) {
