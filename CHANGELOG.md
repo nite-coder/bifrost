@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Fixed
 
+- Fix `trusted_cidrs` and `remote_ip_headers` reading only the first line of each header, which let a client choose its IP behind a proxy that adds its own `X-Forwarded-For` line; all lines are now read from right to left ([#163](https://github.com/nite-coder/bifrost/pull/163) by [0x5487](https://github.com/0x5487))
+- Fix `trusted_cidrs` and `remote_ip_headers` being ignored on servers with `http2: true` ([#163](https://github.com/nite-coder/bifrost/pull/163) by [0x5487](https://github.com/0x5487))
+- Fix the upstream receiving only the first `X-Forwarded-For` line, or none of them when a `Connection` header names it; the lines are now joined into one, followed by the peer address ([#163](https://github.com/nite-coder/bifrost/pull/163) by [0x5487](https://github.com/0x5487))
 - Fix `compression` middleware overwriting `Vary`, compressing for clients that refuse an encoding with `q=0`, and changing `HEAD`, `204`, `206`, `304`, `no-transform`, tiny, binary and `text/event-stream` responses ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
 - Fix `compression` middleware reading a stream of unknown length into memory and holding it back until its end; bodies above 8 MiB are no longer compressed ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))
 - Fix `compression` middleware answering with an empty complete body when the upstream connection breaks in the middle of a body ([#156](https://github.com/nite-coder/bifrost/pull/156) by [0x5487](https://github.com/0x5487))

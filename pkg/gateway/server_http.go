@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	hzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
@@ -280,27 +279,18 @@ func newHTTPServer(
 	}
 	httpServer.options = &serverOptions
 	h := server.New(hzOpts...)
+	var resolveClientIP clientIPResolver
 	if len(serverOptions.RemoteIPHeaders) > 0 || len(serverOptions.TrustedCIDRS) > 0 {
-		clientIPOptions := app.ClientIPOptions{
-			RemoteIPHeaders: []string{"X-Forwarded-For", "X-Real-IP"},
-			TrustedCIDRs:    defaultTrustedCIDRs,
+		resolveClientIP, err = clientIPResolverFromOptions(serverOptions)
+		if err != nil {
+			return nil, err
 		}
-		if len(serverOptions.RemoteIPHeaders) > 0 {
-			clientIPOptions.RemoteIPHeaders = serverOptions.RemoteIPHeaders
-		}
-		if len(serverOptions.TrustedCIDRS) > 0 {
-			clientIPOptions.TrustedCIDRs = make([]*net.IPNet, len(serverOptions.TrustedCIDRS))
-			for i, ip := range serverOptions.TrustedCIDRS {
-				_, clientIPOptions.TrustedCIDRs[i], err = net.ParseCIDR(ip)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-		h.SetClientIPFunc(app.ClientIPWithOption(clientIPOptions))
+		h.SetClientIPFunc(resolveClientIP.fromConnection)
 	}
 	if serverOptions.HTTP2 {
-		httpServer.stdlibServer = NewStdlibServer(h, &serverOptions, tlsConfig, tracers)
+		httpServer.stdlibServer = NewStdlibServer(h, &serverOptions, tlsConfig, tracers, func(bridge *HertzBridge) {
+			bridge.resolveClientIP = resolveClientIP
+		})
 	}
 	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
 		for _, tracer := range tracers {
