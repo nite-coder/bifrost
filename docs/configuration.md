@@ -330,11 +330,12 @@ The ranges above are an example, use the ones your load balancer connects from. 
 
 * Do not leave `trusted_cidrs` at its default on a server that clients can reach. The default trusts every peer and every address, so the client can choose its own client IP.
 * Do not list a header that your proxies do not write or remove, because the client can send it. `X-Real-IP` is in the default list.
+* A bifrost behind another proxy, including another bifrost, that uses the client IP for access control or rate limiting must set `remote_ip_headers: ["X-Forwarded-For"]`. With the default list, `X-Real-IP` is read whenever `X-Forwarded-For` gives no address, and the client can send it through the outer proxy.
 * If neither setting is present, only the first line of each header is read and every peer is trusted. Do not use the client IP for access control in that case.
 
 The upstream receives one `X-Forwarded-For` line: all lines of the request joined in the order they arrived, followed by the address of the peer. A single empty header is forwarded as it is.
 
-With `http2: true` the client IP follows the rules above, but the address of the connection is not available to the rest of bifrost: `$network.peer.address` and the peer address added to `X-Forwarded-For` for the upstream are `0.0.0.0`. An upstream must not rely on the last address of that header from such a server. If neither setting is present, the client IP of a request without these headers is `0.0.0.0` as well.
+With `http2: true` the client IP follows the rules above, but the address of the connection is not available to the rest of bifrost: `$network.peer.address` and the peer address added to `X-Forwarded-For` for the upstream are `0.0.0.0`. The `coraza` middleware (WAF) also sees `0.0.0.0` as the address of the connection, so its rules on `REMOTE_ADDR` do not work there. An upstream must not rely on the last address of that header from such a server. If neither setting is present, the client IP of a request without these headers is `0.0.0.0` as well.
 
 ## routes
 

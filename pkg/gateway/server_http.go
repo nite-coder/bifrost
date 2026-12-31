@@ -288,7 +288,9 @@ func newHTTPServer(
 		h.SetClientIPFunc(resolveClientIP.fromConnection)
 	}
 	if serverOptions.HTTP2 {
-		httpServer.stdlibServer = newStdlibServerWithClientIP(h, &serverOptions, tlsConfig, tracers, resolveClientIP)
+		httpServer.stdlibServer = NewStdlibServer(h, &serverOptions, tlsConfig, tracers, func(bridge *HertzBridge) {
+			bridge.resolveClientIP = resolveClientIP
+		})
 	}
 	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
 		for _, tracer := range tracers {

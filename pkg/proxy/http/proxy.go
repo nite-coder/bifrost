@@ -389,7 +389,7 @@ func removeRequestConnHeaders(c *app.RequestContext) {
 	c.Request.Header.VisitAll(func(k, v []byte) {
 		if cast.B2S(k) == "Connection" {
 			for sf := range strings.SplitSeq(cast.B2S(v), ",") {
-				if sf = textproto.TrimString(sf); sf != "" {
+				if sf = textproto.TrimString(sf); sf != "" && !strings.EqualFold(sf, headerForwardedFor) {
 					c.Request.Header.DelBytes(cast.S2B(sf))
 				}
 			}

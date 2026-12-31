@@ -2,6 +2,7 @@ package http
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -52,6 +53,33 @@ func TestProxy_ForwardedForSentUpstream(t *testing.T) {
 			want:        `[", a, 127.0.0.1"]`,
 		},
 		{
+			name:        "two empty lines keep both places",
+			headerLines: []string{"X-Forwarded-For: ", "X-Forwarded-For: "},
+			want:        `[", , 127.0.0.1"]`,
+		},
+		{
+			name:        "an empty last line keeps its place",
+			headerLines: []string{"X-Forwarded-For: a", "X-Forwarded-For: "},
+			want:        `["a, , 127.0.0.1"]`,
+		},
+		{
+			name: "a Connection header does not remove it",
+			headerLines: []string{
+				"Connection: X-Forwarded-For",
+				"X-Forwarded-For: a, b",
+			},
+			want: `["a, b, 127.0.0.1"]`,
+		},
+		{
+			name: "a Connection header naming it among others in another case does not remove it",
+			headerLines: []string{
+				"Connection: close, x-FORWARDED-for ,X-Extra",
+				"X-Forwarded-For: a",
+				"X-Forwarded-For: b",
+			},
+			want: `["a, b, 127.0.0.1"]`,
+		},
+		{
 			name: "a protocol upgrade is forwarded the same way",
 			headerLines: []string{
 				"Connection: Upgrade",
@@ -88,10 +116,14 @@ func startForwardingProxy(t *testing.T, upstream *httptest.Server) string {
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	front := server.New(server.WithListener(listener), server.WithExitWaitTime(time.Millisecond))
+	front := server.New(server.WithListener(listener))
 	front.GET("/", proxy.ServeHTTP)
 	go func() { _ = front.Run() }()
-	t.Cleanup(func() { _ = front.Shutdown(t.Context()) })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = front.Shutdown(ctx)
+	})
 
 	return listener.Addr().String()
 }

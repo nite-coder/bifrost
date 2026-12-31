@@ -236,16 +236,7 @@ func NewStdlibServer(
 	options *config.ServerOptions,
 	tlsConfig *tls.Config,
 	tracers []tracer.Tracer,
-) *http.Server {
-	return newStdlibServerWithClientIP(h, options, tlsConfig, tracers, nil)
-}
-
-func newStdlibServerWithClientIP(
-	h *server.Hertz,
-	options *config.ServerOptions,
-	tlsConfig *tls.Config,
-	tracers []tracer.Tracer,
-	resolveClientIP clientIPResolver,
+	bridgeOptions ...func(*HertzBridge),
 ) *http.Server {
 	protocols := &http.Protocols{}
 	protocols.SetHTTP1(true)
@@ -257,7 +248,9 @@ func newStdlibServerWithClientIP(
 	}
 
 	bridge := newHertzBridge(h, tracers)
-	bridge.resolveClientIP = resolveClientIP
+	for _, apply := range bridgeOptions {
+		apply(bridge)
+	}
 
 	srv := &http.Server{
 		Handler:      bridge,

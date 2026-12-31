@@ -10,18 +10,12 @@ const headerForwardedFor = "X-Forwarded-For"
 func appendForwardedFor(header *protocol.RequestHeader, peerIP string) {
 	lines := header.PeekAll(headerForwardedFor)
 
-	var onlyLine []byte
-	if len(lines) == 1 {
-		onlyLine = lines[0]
-	}
-	isSingleEmptyLine := onlyLine != nil && len(onlyLine) == 0
-	if isSingleEmptyLine {
+	switch {
+	case len(lines) == 0 || len(lines) == 1 && lines[0] == nil:
+		header.Set(headerForwardedFor, peerIP)
+	case len(lines) == 1 && len(lines[0]) == 0:
 		return
-	}
-
-	hasSeveralLines := len(lines) > 1
-	forwardedFor := peerIP
-	if hasSeveralLines || len(onlyLine) > 0 {
+	default:
 		buf := bytebufferpool.Get()
 		defer bytebufferpool.Put(buf)
 		for _, line := range lines {
@@ -29,10 +23,10 @@ func appendForwardedFor(header *protocol.RequestHeader, peerIP string) {
 			_, _ = buf.WriteString(", ")
 		}
 		_, _ = buf.WriteString(peerIP)
-		forwardedFor = buf.String()
+		forwardedFor := buf.String()
+		if len(lines) > 1 {
+			header.Del(headerForwardedFor)
+		}
+		header.Set(headerForwardedFor, forwardedFor)
 	}
-	if hasSeveralLines {
-		header.Del(headerForwardedFor)
-	}
-	header.Set(headerForwardedFor, forwardedFor)
 }
