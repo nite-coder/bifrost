@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	hzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
@@ -281,23 +280,21 @@ func newHTTPServer(
 	httpServer.options = &serverOptions
 	h := server.New(hzOpts...)
 	if len(serverOptions.RemoteIPHeaders) > 0 || len(serverOptions.TrustedCIDRS) > 0 {
-		clientIPOptions := app.ClientIPOptions{
-			RemoteIPHeaders: []string{"X-Forwarded-For", "X-Real-IP"},
-			TrustedCIDRs:    defaultTrustedCIDRs,
-		}
+		headerNames := []string{"X-Forwarded-For", "X-Real-IP"}
 		if len(serverOptions.RemoteIPHeaders) > 0 {
-			clientIPOptions.RemoteIPHeaders = serverOptions.RemoteIPHeaders
+			headerNames = serverOptions.RemoteIPHeaders
 		}
+		trustedCIDRs := defaultTrustedCIDRs
 		if len(serverOptions.TrustedCIDRS) > 0 {
-			clientIPOptions.TrustedCIDRs = make([]*net.IPNet, len(serverOptions.TrustedCIDRS))
+			trustedCIDRs = make([]*net.IPNet, len(serverOptions.TrustedCIDRS))
 			for i, ip := range serverOptions.TrustedCIDRS {
-				_, clientIPOptions.TrustedCIDRs[i], err = net.ParseCIDR(ip)
+				_, trustedCIDRs[i], err = net.ParseCIDR(ip)
 				if err != nil {
 					return nil, err
 				}
 			}
 		}
-		h.SetClientIPFunc(app.ClientIPWithOption(clientIPOptions))
+		h.SetClientIPFunc(newClientIPFunc(headerNames, trustedCIDRs))
 	}
 	if serverOptions.HTTP2 {
 		httpServer.stdlibServer = NewStdlibServer(h, &serverOptions, tlsConfig, tracers)

@@ -300,11 +300,37 @@ servers:
 | read_buffer_size                 | `int`               | `4MB`                         | Set the read buffer size while limiting the HTTP header size.  Unit: byte                    |
 | pprof                            | `bool`              | `false`                       | pprof lets you collect CPU profiles, traces, and heap profiles for your Go programs via HTTP |
 | access_log_id                    | `string`            |                               | Specifies the access log to use                                                              |
-| trusted_cidrs                    | `[]string`          | `0.0.0.0/0`,`::/0`            | Defines trusted CIDR blocks that are known to parse client ip address                        |
-| remote_ip_headers                | `[]string`          | `X-Forwarded-For`,`X-Real-IP` | Defines the request header field whose value will be used to replace the client address      |
+| trusted_cidrs                    | `[]string`          | `0.0.0.0/0`,`::/0`            | Proxies whose client address headers are believed. See [client IP](#client-ip)               |
+| remote_ip_headers                | `[]string`          | `X-Forwarded-For`,`X-Real-IP` | Client address headers, searched in order. See [client IP](#client-ip)                       |
 | observability.tracing.enabled    | `bool`              | `true`                        | Enable or disable the tracing feature                                                        |
 | observability.tracing.attributes | `map[string]string` | `true`                        | The attributes of the span                                                                   |
 | middlewares                      | `[]Middleware`      |                               | middleware of the server. Details are available in the [middlewares](./middlewares.md)       |
+
+### client IP
+
+The client IP is used by access logs, the `$client_ip` variable and middlewares such as `ip_restriction`. When `trusted_cidrs` or `remote_ip_headers` is set, bifrost finds it like this:
+
+1. If the direct peer is not inside `trusted_cidrs`, the client IP is the address of the peer and no header is read. A unix socket peer is treated as `127.0.0.1` for this check.
+2. Otherwise the headers in `remote_ip_headers` are searched in order. All lines with the same header name are joined, in the order they arrived, into one comma separated list. The list is read from right to left and the first address outside `trusted_cidrs` is the client IP. If every address is inside `trusted_cidrs`, the leftmost one is used.
+3. An entry that is not an IP address ends the search of that header and the next header is searched. If no header gives an address, the client IP is the address of the peer.
+
+An address taken from a header is returned in its canonical form, for example `::ffff:203.0.113.9` becomes `203.0.113.9`.
+
+Behind a load balancer, set `trusted_cidrs` to the address ranges of the load balancer and of every other proxy in front of bifrost, and set `remote_ip_headers` to the header that the load balancer writes:
+
+```yaml
+servers:
+  web:
+    bind: ":8001"
+    trusted_cidrs: ["10.0.0.0/24"]
+    remote_ip_headers: ["X-Forwarded-For"]
+```
+
+The ranges above are an example, use the ones your load balancer connects from. If the load balancer also appends its own public address to `X-Forwarded-For`, add that address too, otherwise it is taken as the client IP.
+
+* Do not leave `trusted_cidrs` at its default on a server that clients can reach. The default trusts every peer and every address, so the client can choose its own client IP.
+* Do not list a header that your proxies do not write or remove, because the client can send it. `X-Real-IP` is in the default list.
+* If neither setting is present, only the first line of each header is read and every peer is trusted. Do not use the client IP for access control in that case.
 
 ## routes
 
